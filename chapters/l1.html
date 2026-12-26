@@ -1,0 +1,472 @@
+<section class="view" id="l1" data-title="Lecture 1 平行計算與效能模型">
+<header class="chap"><h1>Lecture 1：為什麼要平行，能快多少</h1>
+<p class="lead">時脈停滯迫使我們走向平行。接下來要學會的，是在寫程式之前就估出它最多能快幾倍，以及會先被什麼卡住。</p></header>
+
+<p>假設要處理一百萬張影像，每張 0.1 秒。一個核心要 \(10^6\times0.1 = 10^5\) 秒，約 27.8 小時；一百個核心理想上只要 1000 秒，約 16.7 分鐘（講義 L1_1 第 10 頁）。這個例子很吸引人，因為影像之間完全無關。真實程式多半沒這麼順利：有些步驟必須依序做，核心之間要交換資料，記憶體供應不了那麼多核心。Lecture 1 的重點，就是把「理想的一百倍」和「實際的幾倍」之間的差距算清楚。</p>
+
+<terms>
+核心（core） | CPU 裡能獨立做事的工作單位。四核心就像四位可以同時做事的員工。
+時脈（clock frequency） | 核心每秒「滴答」幾次，每一下推進一步工作。3 GHz 是每秒 30 億下。
+執行緒（thread） | 程式裡的一條執行路線。四個 thread 可以同時在四個核心上跑。
+平行（parallel） | 同一瞬間有好幾件工作一起進行。
+</terms>
+<h2 id="l1-power">時脈為什麼停下來</h2>
+<p class="ctx"><strong>情境。</strong>你是晶片設計師，客戶嫌程式太慢。最直接的辦法是把時脈調高，但晶片會變熱。要先算清楚：<strong>快 20%，要多付多少電？</strong>如果電費太高，改放兩顆比較慢的核心會不會更划算？下面的公式就是在回答這個問題。</p>
+<p>CPU 的運算靠<strong>電晶體</strong>（transistor）開關，它是晶片上的微小開關，開和關就代表 1 和 0。每次開關都要對一個小電容充電再放電，消耗的能量正比於 \(CV^2\)；每秒開關 \(f\) 次，功率就是</p>
+\[ P \propto C\,V^2 f \]
+<p>\(C\) 是切換的等效電容（法拉），\(V\) 是供電電壓（伏特），\(f\) 是時脈頻率（Hz），\(P\) 是動態功率（瓦）。推導只有兩步：電容充放電一次的能量是 \(E \propto CV^2\)，而功率是每秒的能量，所以乘上每秒次數 \(f\)。</p>
+<p>關鍵在於 \(V\) 和 \(f\) 不是獨立的。想讓電晶體切換得更快，通常得提高電壓。如果電壓隨頻率等比例上升，\(V \propto f\)，代入得到</p>
+\[ P \propto C\,(f)^2 f = C f^3 \]
+<p><strong>例。</strong>把一個核心的頻率提高 20%，電壓也跟著提高 20%：</p>
+\[ \frac{P_\text{new}}{P_\text{old}} = 1.2^2 \times 1.2 = 1.728 \]
+<p><strong>多 20% 的速度，要付 72.8% 的功率。</strong>反過來，把頻率和電壓都降到 0.8 倍，然後放兩個核心：</p>
+\[ \frac{P_\text{2 cores}}{P_\text{old}} = 2\times 0.8^3 = 1.024, \qquad \frac{\text{throughput}_\text{2 cores}}{\text{throughput}_\text{old}} = 2\times0.8 = 1.6 \]
+<div class="bars" style="margin-bottom:20px"><div><span>原本，功率</span><i class="c0" style="width:57.9%">1.00</i></div><div><span>頻率加 20%，功率</span><i class="c1" style="width:100%">1.73</i></div><div><span>兩個 0.8 倍核心，功率</span><i class="c0" style="width:59.3%">1.02</i></div><div><span>原本，吞吐量</span><i class="c2" style="width:57.9%">1.0</i></div><div><span>頻率加 20%，吞吐量</span><i class="c2" style="width:69.4%">1.2</i></div><div><span>兩個 0.8 倍核心，吞吐量</span><i class="c2" style="width:92.6%">1.6</i></div></div>
+<p>功率幾乎不變，理論<strong>吞吐量</strong>（throughput，單位時間做完的工作量）卻多了 60%。多核心就是這樣贏的，前提是程式真的能把工作分給兩個核心。如果程式只會用一個核心，它反而慢了 20%。<strong>硬體把提速的責任交給了寫程式的人。</strong></p>
+<p>這個模型也有界線。\(P\propto f^3\) 只在電壓能隨頻率調整的範圍內大致成立；電壓降到接近電晶體的門檻就降不下去，而且晶片即使不切換也會漏電，這部分不在式子裡。</p>
+<aside class="fix"><h3>講義寫法與修正</h3>
+<p>L1_1 第 15 頁寫 Moore 觀察到「電晶體數量以及時脈」每 24 個月加倍。Moore's Law 講的只有晶片上的電晶體（元件）數量，不包含時脈。另外，1965 年的原始預測是每 12 個月加倍，1975 年才修正為每兩年（<a href="https://www.computerhistory.org/siliconengine/moores-law-predicts-the-future-of-integrated-circuits/">Computer History Museum</a>）。同頁說電壓上升時功率「平方成長」，那是只看 \(V\) 的效果；若 \(V\) 與 \(f\) 一起上升，合起來約為 \(f^3\)。</p></aside>
+
+<h2 id="l1-hardware">平行的硬體長什麼樣子</h2>
+<h3>Flynn 分類法</h3>
+<p>電腦有很多種平行方式，先要有一套說法來分類。Flynn（1966）只問兩個問題：<strong>同一時間有幾種命令，有幾份資料？</strong>「指令」（instruction）是叫電腦做的一個動作，例如「相加」；「資料」（data）是被加的那些數字。</p>
+<p>縮寫因此很好拆：S 是 Single（單一），M 是 Multiple（多個），I 是 Instruction，D 是 Data。<strong>SIMD</strong> 就是 Single Instruction, Multiple Data，「一個命令，同時作用在很多份資料」。用廚房來想：</p>
+<div class="bxs" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr))">
+<div class="bx"><b>SISD：一個命令，一份資料</b>一位廚師，一次切一根蘿蔔。<cells>
+第~1~步 | 0:1+10
+第~2~步 | 0:2+20
+第~3~步 | 0:3+30
+第~4~步 | 0:4+40
+</cells>四個加法要做四步。</div>
+<div class="bx"><b>SIMD：一個命令，多份資料</b>一把四刃的刀，一刀切四根蘿蔔。<cells>
+第~1~步 | 0:1+10 0:2+20 0:3+30 0:4+40
+</cells>四個加法一步做完，但四格必須做<strong>同一種</strong>動作。</div>
+<div class="bx"><b>MISD：多個命令，同一份資料</b>三位檢查員看同一根蘿蔔，各查不同項目。<cells>
+程式~A | 0:x+1
+程式~B | 1:x×2
+程式~C | 2:x²
+</cells>很少見。教科書常舉的例子是用不同程式算同一筆感測資料，再互相核對。</div>
+<div class="bx"><b>MIMD：多個命令，多份資料</b>兩位廚師，各做各的菜。<cells>
+Core~0 | 0:1+10 0:2+20
+Core~1 | 1:7×8 1:9−5
+</cells>每個核心可以做不同的事，彼此不用同步調。</div></div>
+<div class="scroll"><table class="stack">
+<thead><tr><th>類別</th><th>全名</th><th>真實的例子</th><th>適合的工作</th></tr></thead><tbody>
+<tr><td>SISD</td><td>Single Instruction, Single Data</td><td>只用一個核心、一次算一個數的普通程式</td><td>步驟前後相依的工作</td></tr>
+<tr><td>SIMD</td><td>Single Instruction, Multiple Data</td><td>CPU 裡的向量指令，例如 AVX2、AVX-512</td><td>把整張照片的每個像素都調亮 10</td></tr>
+<tr><td>MISD</td><td>Multiple Instruction, Single Data</td><td>幾乎沒有通用的產品</td><td>重複核對，避免出錯</td></tr>
+<tr><td>MIMD</td><td>Multiple Instruction, Multiple Data</td><td>多核心 CPU、很多台電腦組成的 cluster</td><td>一個核心播影片，另一個核心壓縮檔案</td></tr></tbody></table></div>
+<p>四種裡真正常用的是 <strong>SIMD 和 MIMD</strong>，而且<strong>一台真實的機器通常同時屬於好幾類</strong>。你的筆電有多個核心，核心之間各做各的，是 MIMD；每個核心內部又有一次處理一排數字的電路，是 SIMD。</p>
+<p class="ctx"><strong>情境。</strong>你要把兩個很長的陣列逐格相加，想知道 SIMD 理論上能省幾倍。關鍵是一次能放幾個數字。</p>
+<p><strong>AVX-512</strong> 是 Intel 和 AMD 部分 CPU 支援的一組 SIMD 指令。<strong>暫存器</strong>（register）是核心手上的小格子，要計算的數字得先放進去；AVX-512 的暫存器寬 512 bits。一個 <code>double</code>（帶小數的數字）占 64 bits，所以一次放得下 \(512/64 = 8\) 個，<strong>一個指令就完成八個加法</strong>。</p>
+
+<lanes axis="時脈週期（簡化：一個指令一個週期）" cap="八個加法。純量（scalar）一次算一個，SIMD 一個指令算八個。">
+純量 | 0:1:+ 0:1:+ 0:1:+ 0:1:+ 0:1:+ 0:1:+ 0:1:+ 0:1:+
+AVX-512 | 1:1:8~個+ _:7:
+</lanes>
+<h3>SIMD 和 SIMT</h3>
+<p>NVIDIA GPU 用的是 <strong>SIMT</strong>（Single Instruction, Multiple Threads）。可以想成班長喊一個口令，全班每個人在自己的紙上做同一個動作。NVIDIA 把 32 個 thread 編成一班，叫 <strong>warp</strong>。兩者都是「一個指令，很多資料」，差在寫程式的人看到什麼。SIMD 看到的是一條寬的暫存器，資料要自己排成一排。SIMT 看到的是很多個 thread，每個 thread 有自己的執行狀態，寫起來像普通的純量程式，硬體在背後把一組 thread 綁在一起執行同一個指令。</p>
+<p>如果沒有 SIMT，遇到 <code>if</code> 就得自己處理哪些資料走哪條路。SIMT 允許同一組的 thread 走不同分支，但代價叫<strong>分歧</strong>（divergence）：一班裡有人要做 A、有人要做 B，班長只能先喊 A 再喊 B，沒輪到的人就在旁邊等。追蹤四個 thread 執行 <code>if (x &gt; 0) A; else B;</code>，其中 A、B 各要 10 個週期：</p>
+<div class="scroll"><table>
+<thead><tr><th>週期</th><th>T0（x=3）</th><th>T1（x=−1）</th><th>T2（x=5）</th><th>T3（x=−2）</th></tr></thead><tbody>
+<tr><td>1–10</td><td class="on">執行 A</td><td class="off">停用</td><td class="on">執行 A</td><td class="off">停用</td></tr>
+<tr><td>11–20</td><td class="off">停用</td><td class="on">執行 B</td><td class="off">停用</td><td class="on">執行 B</td></tr></tbody></table></div>
+<p>正確性沒有受影響，每個 thread 都得到自己該有的結果。受影響的是效能：<strong>四個 thread 花了 20 個週期，每一刻只有一半在工作</strong>。如果四個 <code>x</code> 都是正的，10 個週期就結束。避免的方法是把會走同一分支的資料排在一起，或把分支改寫成算術運算。到 CUDA 章節會用 profiler 觀察它。</p>
+
+<h3>CPU 和 GPU 的設計取向</h3>
+<p>CPU 要讓「一個 thread」盡快做完。晶片面積大量花在大 cache（放在核心旁邊的小型快速記憶體）、<strong>分支預測</strong>（branch prediction，遇到 <code>if</code> 先猜會走哪條路，猜對就不用停下來等）和複雜的控制邏輯，目的是降低每一步的 <strong>latency</strong>（一件事從開始到完成要等多久）。GPU 要讓「全部的 threads」每秒做完最多事，也就是提高 <strong>throughput</strong>（單位時間總共做完多少）。好比跑車和公車：跑車載一個人最快到，公車每小時載的總人數最多。它讓單一 thread 慢一點沒關係，某些 thread 在等記憶體時，就換另一批上來做，面積則省下來放更多算術單元。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>CPU：少數強大的核心</b><cells>
+控制 | n:控制邏輯 n:分支預測
+運算 | 0:大核心 0:大核心 0:大核心 0:大核心
+記憶 | 2:大~cache 2:大~cache 2:大~cache
+</cells>面積多半花在讓一個 thread 不要等。</div><div class="bx"><b>GPU：大量簡單的算術單元</b><cells>
+控制 | n:~ 1:+ 1:+ 1:+ 1:+ 1:+ 1:+
+控制 | n:~ 1:+ 1:+ 1:+ 1:+ 1:+ 1:+
+控制 | n:~ 1:+ 1:+ 1:+ 1:+ 1:+ 1:+
+記憶 | 2:小~cache
+</cells>等記憶體時，換另一批 thread 上來。</div></div><figcaption>示意比例，不是實際的晶片面積。</figcaption></figure>
+<p>所以選擇的依據是工作的形狀。步驟前後相依、分支很多的程式適合 CPU；同一個運算套用在幾百萬筆獨立資料上，適合 GPU。講義說 GPU 記憶體頻寬約為 CPU 的 10 倍，這是粗略值。拿講義自己的兩個數字比，H100 的 \(3.36\ \text{TB/s}\) 對 12-channel EPYC 的 \(614.4\ \text{GB/s}\)，是 \(3360/614.4\approx5.5\) 倍；對雙通道桌機的 \(102.4\ \text{GB/s}\) 則約 33 倍。</p>
+
+<h3>共用記憶體和分散式記憶體</h3>
+<p><strong>共用記憶體</strong>（shared memory）像一群人圍著同一塊白板：每個核心都能直接讀寫同一塊記憶體。溝通很方便，危險也在這裡，兩個核心可能同時改同一個值。<strong>分散式記憶體</strong>（distributed memory）像每個人在自己的辦公室，各有一本筆記，要對方的內容就得寄信：每個 process 只看得到自己的記憶體，要別人的資料就得透過網路傳送。它不容易不小心互相覆蓋，但每次溝通都要付網路的 latency。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>共用記憶體：OpenMP</b><div class="cc"><i class="c0">Core 0</i><i class="c1">Core 1</i><i class="c2">Core 2</i><i class="c3">Core 3</i></div><div class="arrow">每個核心都直接讀寫</div><div class="in hl">同一塊記憶體</div></div>
+<div class="bx"><b>分散式記憶體：MPI</b><div class="cc"><i class="c0">P0<br>記憶體 0</i><i class="c1">P1<br>記憶體 1</i><i class="c2">P2<br>記憶體 2</i><i class="c3">P3<br>記憶體 3</i></div><div class="arrow">要別人的資料，得請對方送來</div><div class="in">網路</div></div></div></figure>
+<p>超級電腦把兩者疊在一起：node 之間是分散式，node 之內是共用，node 裡面常常還有 GPU。於是常見的混合寫法是 MPI 負責 node 之間，OpenMP 負責 node 之內，CUDA 負責 GPU。</p>
+<h3>同質和異質</h3>
+<p>所有處理單元都一樣的系統叫<strong>同質（homogeneous）</strong>，混合不同種類的（最常見是 CPU 加 GPU）叫<strong>異質（heterogeneous）</strong>。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>同質：四位一樣的廚師</b><div class="cc"><i class="c0">CPU 核心</i><i class="c0">CPU 核心</i><i class="c0">CPU 核心</i><i class="c0">CPU 核心</i></div>工作平均分就好，誰做都一樣快。<div class="in">例子：只有 CPU 的叢集，或你筆電裡只用 CPU 跑 OpenMP</div></div>
+<div class="bx"><b>異質：一位主廚加一台切菜機</b><div class="cc"><i class="c0">CPU<br>流程、判斷</i><i class="c1">GPU<br>大量相同的計算</i></div>要決定哪件事給誰，還要把資料搬過去。<div class="in">例子：訓練 AI 的伺服器，CPU 讀圖檔，GPU 算矩陣</div></div></div></figure>
+<p><strong>異質系統效率高，但程式和資料搬移也比較複雜。</strong>舉例來說，要交給 GPU 的資料有 8 GB，CPU 到 GPU 的通道假設每秒 32 GB，光是搬過去就要 0.25 秒。如果這份工作 CPU 自己算只要 0.2 秒，GPU 算得再快也不划算；如果 CPU 要算 60 秒，那 0.25 秒就微不足道。</p>
+
+<h3>Concurrent、parallel、distributed</h3>
+<p>用煮飯來分辨。一個人邊煮湯邊切菜，兩件事輪流做，是 concurrent；兩個人同時各做一道，是 parallel；兩個人在不同的廚房，靠電話協調，是 distributed。</p>
+<p><strong>並行</strong>（concurrent）是指好幾件工作都在「進行中」，但不要求同一瞬間都在執行。<strong>平行</strong>（parallel）是指同一瞬間真的有好幾件在執行，因此一定需要多個處理單元。<strong>分散式</strong>（distributed）是指工作分在多台獨立的電腦上，靠網路合作。</p>
+<figure class="gantt" aria-label="concurrent 與 parallel 的時間軸">
+<div><b>Concurrent，一個核心</b><div class="g"><span>Core 0</span><i class="a">A</i><i class="b">B</i><i class="a">A</i><i class="b">B</i><i class="a">A</i><i class="b">B</i></div></div>
+<div><b>Parallel，兩個核心</b><div class="g"><span>Core 0</span><i class="a">A</i><i class="a">A</i><i class="a">A</i><i class="e"></i><i class="e"></i><i class="e"></i></div><div class="g"><span>Core 1</span><i class="b">B</i><i class="b">B</i><i class="b">B</i><i class="e"></i><i class="e"></i><i class="e"></i></div></div>
+<figcaption>兩邊的 A 和 B 都有三格工作。Concurrent 在一個核心上交錯，六格才做完；parallel 三格就做完。<a href="#pre-thread">先備知識的 GIL 範例</a>就是只有 concurrent、沒有 parallel。</figcaption></figure>
+<p>這三個詞描述的是不同面向，不是互斥的分類。一個 MPI 程式可以同時是 concurrent、parallel 和 distributed。</p>
+
+<h3>FLOPS 與 TOP500</h3>
+<p class="ctx"><strong>情境。</strong>你要比較兩台超級電腦誰比較快。廠商給的是核心數和時脈這些規格，但規格相乘出來的速度，實際跑程式時達得到嗎？所以要分清「理論上最快」和「實際量到」兩個數字。</p>
+<p><strong>FLOPS</strong> 是每秒能做幾次帶小數的加減乘除（floating-point operations per second）。1 PFLOPS 是每秒 \(10^{15}\) 次。TOP500 每年六月和十一月公布全球最快的 500 台超級電腦，用 HPL（High Performance Linpack）這個解大型線性系統的程式排名。看榜單要分清兩個數字。<strong>\(R_\text{peak}\) 是用硬體規格算出來的理論上限，\(R_\text{max}\) 是實際跑 HPL 得到的速度</strong>，排名看 \(R_\text{max}\)。理論上限的算法是</p>
+\[ R_\text{peak} = (\text{核心數}) \times (\text{時脈}) \times (\text{每週期 flops}) \]
+<p><strong>例。</strong>講義榜單裡 ASPIRE 2B 的 CPU 分區有 147,456 個核心，用 EPYC 9655，時脈 2.6 GHz，每核心每週期 32 flops：</p>
+\[ \begin{aligned} R_\text{peak} &= 147456 \times 2.6\times10^{9}\ \tfrac{\text{cycles}}{\text{s}} \times 32\ \tfrac{\text{flops}}{\text{cycle}} \\ &\approx 1.227\times10^{16}\ \text{FLOPS} = 12.27\ \text{PFLOPS} \end{aligned} \]
+<p>榜單寫 12.25 PFLOPS，相差約 0.2%，表示這個算法抓得住。它的 \(R_\text{max}\) 是 10.09 PFLOPS，所以 HPL 效率是 \(10.09/12.25 = 82.4\%\)。HPL 以密集矩陣運算為主，很容易餵飽運算單元；換成記憶體存取零散的程式，達到的比例會低很多。原因在 <a href="#l1-roofline">roofline model</a> 一節。</p>
+
+<h2 id="l1-speedup">Speedup、efficiency 與 cost</h2>
+<p class="ctx"><strong>情境。</strong>你的模擬用一個核心要跑 60 秒。你借到 8 個核心，跑了 12.75 秒。主管會問三件事：<strong>快了幾倍？這 8 個核心有沒有認真工作？總共花了多少資源？</strong>下面三個公式各回答一題。</p>
+<p>有了硬體，接著要一把尺。用 \(N\) 個處理器執行的時間記作 \(T(N)\)，單位是秒。<strong>加速比</strong>（speedup）問的是快了幾倍：</p>
+\[ S(N) = \frac{T(1)}{T(N)} \]
+<p><strong>效率</strong>（efficiency）問的是每個處理器平均發揮了多少。\(N\) 個處理器理想上快 \(N\) 倍，所以把實際倍數除以 \(N\)：</p>
+\[ E(N) = \frac{S(N)}{N} \]
+<p><strong>成本</strong>（cost）問的是總共占用了多少處理器時間，單位是 core-second：</p>
+\[ C(N) = N\,T(N) \]
+<lanes axis="秒" cap="四個核心、T(1) = 8 秒、T(4) = 3 秒的例子。彩色是有用的計算，共 8 core-s；斜線是等待和額外工作，共 4 core-s。整個長方形 12 core-s 就是 cost，彩色占的比例 67% 就是 efficiency。">
+Core~0 | 0:3:計算
+Core~1 | 1:2:計算 w:1:等
+Core~2 | 2:1.5:計算 w:1.5:等
+Core~3 | 3:1.5:計算 w:1.5:等
+</lanes>
+<p>三者其實是同一件事的不同角度。把 \(S\) 的定義代進 \(E\)，得到 \(E(N) = \dfrac{T(1)}{N\,T(N)} = \dfrac{T(1)}{C(N)}\)，所以 \(C(N) = T(1)/E(N)\)。效率掉到 50%，成本就是序列執行的兩倍。\(S\) 和 \(E\) 都沒有單位。</p>
+<p>超級電腦按 core-hour 計費，所以 speedup 和 cost 會互相拉扯：<strong>加核心通常讓你早點拿到答案，但花掉更多額度</strong>。多出來的部分 \(C(N) - T(1)\) 就是平行化的<strong>額外負擔</strong>（overhead），包含等待、同步、通訊和多做的工作。</p>
+
+<p><strong>例。</strong>程式用 1 個核心跑 60 秒，用 8 個核心跑 12.75 秒。</p>
+\[ \begin{aligned} S(8) &= \frac{60\ \text{s}}{12.75\ \text{s}} \approx 4.71 \\ E(8) &= \frac{4.71}{8} \approx 58.8\% \\ C(8) &= 8\times12.75\ \text{s} = 102\ \text{core-s} \end{aligned} \]
+<p>序列版只要 60 core-s，所以有 42 core-s 花在額外負擔上。</p>
+
+<h3>分母對了，分子也要對</h3>
+<p>\(T(1)\) 用哪個程式去量，會改變結論。<strong>相對加速比</strong>（relative speedup）用同一支平行程式在 1 個處理器上的時間；<strong>絕對加速比</strong>（absolute speedup）用已知最好的序列程式的時間。平行程式在單核心上執行時常帶著多餘的成本，所以 relative 往往比較好看。</p>
+<p>舉例來說，最佳序列版 40 秒，平行版單核心 60 秒，平行版 8 核心 12.75 秒。Relative speedup 是 \(60/12.75 = 4.71\)，absolute speedup 是 \(40/12.75 = 3.14\)。使用者真正關心的是後者，因為他原本就可以用 40 秒的版本。<strong>報告 speedup 時一定要說清楚基準是哪一個。</strong></p>
+<aside class="fix"><h3>講義寫法與修正</h3><p>L1_2 第 4 頁寫「Absolute speedup or Linear speedup: \(S(N)=N\)」，把兩個詞當成同義。它們回答不同問題：absolute 講的是<strong>基準怎麼選</strong>，linear 講的是<strong>結果剛好等於 \(N\)</strong>。Absolute speedup 可以是任何數值。</p></aside>
+
+<h3>Superlinear speedup</h3>
+<p>一般情況 \(S(N) \le N\)，因為平行只是把同樣的工作分出去。若量到 \(S(N) > N\)，叫<strong>超線性加速</strong>（superlinear speedup），代表平行版「每單位工作變便宜了」或「總工作變少了」。</p>
+<p class="ctx"><strong>情境。</strong>你用 4 個核心，卻量到快 7 倍，懷疑自己量錯。先算算看：如果每個核心分到的資料變少，剛好放得進旁邊的 cache，每次拿資料的時間會省多少？</p>
+<p>Cache 效應屬於前者。<strong>命中</strong>（hit）是要的資料剛好在 cache 裡，假設 1 ns 就拿到；沒命中要去主記憶體，假設 100 ns。單核心時資料放不下，命中率 90%；四核心各有 cache，每人只處理四分之一的資料，命中率升到 95%。每次存取的平均時間與 speedup 是</p>
+\[ \begin{aligned} t_1 &= 0.90\times1 + 0.10\times100 = 10.90\ \text{ns} \\ t_4 &= 0.95\times1 + 0.05\times100 = 5.95\ \text{ns} \\ S(4) &= 4\times\frac{10.90}{5.95} \approx 7.33 \end{aligned} \]
+<p>搜尋問題屬於後者。答案藏在第四個分支的第 1 秒處，每個分支要 10 秒。序列版依序搜完前三個，花 \(10+10+10+1 = 31\) 秒；四個核心同時搜，第 1 秒就找到，並讓其他人停下，\(S(4) = 31\)。答案若在第一個分支，四核心就沒有任何好處，\(S(4)=1\)，所以這種加速要看運氣。</p>
+<p>講義也把異質系統列為原因。用一顆 CPU 核心當基準、用 CPU 加 GPU 當平行版，確實會量到很大的倍數，但那是因為處理器種類變了，\(N\) 已經不能代表資源多寡，這時討論「超過 \(N\)」意義不大。</p>
+
+<h2 id="l1-amdahl">Amdahl's Law：題目固定，能快到哪裡</h2>
+<p class="ctx"><strong>情境。</strong>一支影像處理程式要跑 100 秒：讀檔 30 秒只能一個核心做，套濾鏡 70 秒可以分給很多核心。你想買 64 核心的機器，<strong>買之前就想知道：最多能快幾倍？</strong></p>
+<p>Speedup 是跑完才量得到的。Amdahl（1967）想在跑之前就知道上限。他的觀察是：程式裡總有一部分只能依序做，例如讀檔、初始化、最後彙整。令這部分占<strong>單核心執行時間</strong>的比例為 \(\alpha\)，\(0\le\alpha\le1\)，沒有單位；其餘 \(1-\alpha\) 可以完美地分給 \(N\) 個處理器。</p>
+<p>推導分三步。先把單核心時間拆開，再讓可平行的部分除以 \(N\)，最後相除：</p>
+\[ \begin{aligned} T(1) &= \alpha T(1) + (1-\alpha)T(1) \\ T(N) &= \alpha T(1) + \frac{(1-\alpha)T(1)}{N} \\ S_A(N) &= \frac{T(1)}{T(N)} = \frac{1}{\alpha + \dfrac{1-\alpha}{N}} \end{aligned} \]
+<p>\(T(1)\) 被約掉了，上限只跟 \(\alpha\) 和 \(N\) 有關。讓 \(N\to\infty\)，\((1-\alpha)/N\to0\)：</p>
+\[ S_A(\infty) = \frac{1}{\alpha} \]
+<p><strong>例（講義 L1_2 第 9 頁）。</strong>70% 可平行，\(\alpha=0.3\)，用 4 個處理器：</p>
+\[ S_A(4) = \frac{1}{0.3 + 0.7/4} = \frac{1}{0.475} \approx 2.11, \qquad E(4) = \frac{2.11}{4} \approx 52.6\% \]
+<lanes axis="單核心時間的百分比" cap="題目固定。藍色的序列部分一直在，橘色越切越薄。">
+N~=~1 | 0:30:30 1:70:70
+N~=~2 | 0:30:30 1:35:35 _:35:
+N~=~4 | 0:30:30 1:17.5:17.5 _:52.5:
+N~→~∞ | 0:30:30 _:70:
+</lanes>
+<p><strong>就算有無限多個處理器，也只到 \(1/0.3\approx3.33\) 倍。</strong>換成時間會更清楚：原本 100 秒的工作，30 秒怎樣都省不掉。四個處理器已經拿到 2.11 倍，剩下的無限多個處理器合起來也只能再多給約 1.23 倍。</p>
+<p>這對工作方式有直接的影響。先量出 \(\alpha\)，再決定要不要申請更多核心；當 \(\alpha N\) 已經遠大於 1，<strong>花時間縮短序列部分比加核心有用</strong>。想保住至少 \(e\) 的效率，核心數有上限。從 \(E = \dfrac{1}{\alpha N + 1 - \alpha} \ge e\) 解出</p>
+\[ N \le \frac{1/e - 1 + \alpha}{\alpha} \]
+<p>例如 \(\alpha = 0.05\)、希望效率不低於 50%，則 \(N \le (2-1+0.05)/0.05 = 21\)。申請 64 個核心，大半是浪費。</p>
+
+<h3>它在什麼時候失效</h3>
+<p class="ctx"><strong>情境。</strong>一個專案從 5 人加到 50 人，做事的人多了，開會協調的時間也變長。程式也一樣，核心越多，互相等待和傳資料越久。那麼<strong>用幾個核心最快？</strong></p>
+<p>Amdahl 假設問題大小固定、可平行部分完美分配、沒有額外成本。真實程式會有同步與通訊，而且往往隨 \(N\) 變大。假設每多一個處理器多花 \(c\) 秒：</p>
+\[ T(N) = \alpha T(1) + \frac{(1-\alpha)T(1)}{N} + cN \]
+<p>對 \(N\) 微分並令其為零，得到最佳核心數 \(N^* = \sqrt{(1-\alpha)T(1)/c}\)。取 \(\alpha=0.05\)、\(T(1)=100\) s、\(c=0.05\) s，\(N^*=\sqrt{95/0.05}\approx43.6\)。用 44 個處理器時 \(T = 5+2.16+2.2 = 9.36\) s，\(S\approx10.7\)，比 Amdahl 的極限 20 低得多。<strong>超過這個點再加核心，程式會變慢。</strong>反方向的失效是前面的 cache 效應，它可能讓實測高於 Amdahl 的預測。</p>
+
+<h2 id="l1-gustafson">Gustafson's Law：時間固定，能做多大</h2>
+<p class="ctx"><strong>情境。</strong>氣象局每天必須在一小時內算完明天的天氣。機器變成 4 倍大之後，他們不會只求 15 分鐘算完，而是把地圖切得更細，同樣用滿一小時，換取更準的預報。這時該問的是：<strong>同樣的時間，能多做幾倍的工作？</strong></p>
+<p>Amdahl 的結論很悲觀，但現實中超級電腦確實跑出了上千倍的 speedup。Gustafson（1988）指出問題出在假設：<strong>拿到更多處理器的人，通常不會把同一個小題目跑得更快，而是把網格切得更細、模擬更長的時間</strong>。題目變大時，可平行的部分跟著變大，讀檔和初始化卻差不多。</p>
+<p>所以他從<strong>平行執行的時間</strong>出發。在 \(N\) 個處理器上跑了 \(t\) 秒，其中序列部分占 \(\alpha\)，平行部分占 \(1-\alpha\)。同樣這個放大後的題目若交給一個處理器，序列部分仍然是 \(\alpha t\)，平行部分則要一個人做 \(N\) 份：</p>
+\[ S_G(N) = \frac{\alpha t + N(1-\alpha)t}{t} = \alpha + N(1-\alpha) = N - \alpha(N-1) \]
+<lanes axis="工作量，以平行執行時間 t 為 100" cap="時間固定，題目變大。上面是 4 個處理器各自做的事，最後一行是同樣的題目交給一個處理器，長度 310，所以 S = 3.1。">
+P0 | 0:30:30 1:70:70 _:210:
+P1 | _:30: 1:70:70 _:210:
+P2 | _:30: 1:70:70 _:210:
+P3 | _:30: 1:70:70 _:210:
+一個做 | 0:30:30 1:70:70 1:70:70 1:70:70 1:70:70
+</lanes>
+<p>最後一種寫法很好記：理想值 \(N\) 減去一點損失。這條線是直線，斜率 \(1-\alpha\)，沒有上限。</p>
+<p><strong>例。</strong>同樣取 \(\alpha=0.3\)、\(N=4\)：</p>
+\[ S_G(4) = 0.3 + 4\times0.7 = 3.1, \qquad E(4) = \frac{3.1}{4} = 77.5\% \]
+
+<figure class="ix" id="ix-scaling">
+<h3>互動圖：調整 \(\alpha\) 與 \(N\)</h3>
+<div class="ctl"><label for="sc-a">序列比例 \(\alpha\) <output id="sc-ao"></output></label><input id="sc-a" type="range" min="0" max="0.5" step="0.005" value="0.05">
+<label for="sc-n">處理器數 \(N\) <output id="sc-no"></output></label><input id="sc-n" type="range" min="1" max="64" step="1" value="32"></div>
+<div class="legend"><span><i class="k1"></i>Amdahl（題目固定）</span><span><i class="k2"></i>Gustafson（題目隨 \(N\) 放大）</span><span><i class="k0"></i>理想 \(S=N\)</span></div>
+<div class="two"><div><b>Speedup</b><svg id="sc-s" role="img" aria-label="speedup 對處理器數的曲線"></svg></div><div><b>Efficiency</b><svg id="sc-e" role="img" aria-label="efficiency 對處理器數的曲線"></svg></div></div>
+<div class="scroll"><table class="read"><thead><tr><th>目前設定</th><th class="r">Speedup</th><th class="r">Efficiency</th><th class="r">\(N\to\infty\)</th></tr></thead><tbody><tr><td>Amdahl</td><td class="r" id="sc-as"></td><td class="r" id="sc-ae"></td><td class="r" id="sc-al"></td></tr><tr><td>Gustafson</td><td class="r" id="sc-gs"></td><td class="r" id="sc-ge"></td><td class="r">沒有上限*</td></tr></tbody></table></div>
+<figcaption>示意模型，非實測。假設可平行部分完美分配，沒有同步、通訊或 cache 效應。兩條曲線的 \(\alpha\) 定義不同，見下一段。在圖上移動可看各點數值，點一下可設定 \(N\)。* \(\alpha=1\) 時為 1。</figcaption>
+</figure>
+
+<h3>兩條定律其實是同一條</h3>
+<p>兩者並不矛盾，差別在 \(\alpha\) 的分母。Amdahl 的 \(\alpha_A\) 是序列部分占<strong>單核心</strong>時間的比例；Gustafson 的 \(\alpha_G\) 是占 <strong>\(N\) 核心平行執行</strong>時間的比例。同一次執行可以互相換算：</p>
+\[ \alpha_A = \frac{\alpha_G}{\alpha_G + N(1-\alpha_G)} \]
+<p>用剛才的例子檢查。\(\alpha_G=0.3\)、\(N=4\)，得到 \(\alpha_A = 0.3/3.1 \approx 0.0968\)。代回 Amdahl：</p>
+\[ S_A(4) = \frac{1}{0.0968 + 0.9032/4} = \frac{1}{0.3226} \approx 3.1 \]
+<p>和 Gustafson 完全相同。題目放大後，序列部分在單核心時間裡的占比從 30% 降到 9.7%，speedup 自然變好。<strong>直接把同一個 \(\alpha=0.3\) 代進兩條公式再比大小，比的是兩種不同的情境。</strong></p>
+<p>Gustafson 也有前提：序列部分不隨題目變大，而且題目真的有放大的必要。天氣預報可以把網格切細，但若需求是「固定大小的影像要在 10 ms 內處理完」，放大題目沒有意義，該用 Amdahl。記憶體也限制了題目能放多大。</p>
+
+<h3>Strong scaling 和 weak scaling</h3>
+<p>兩條定律是理論，strong 和 weak scaling 是對應的實驗方法。<strong>Strong scaling</strong> 是題目不變，看加核心能多快做完，例如同一張照片用 1、2、4 個核心處理。<strong>Weak scaling</strong> 是每人工作量不變，看題目跟著放大時時間能不能維持，例如 1 個核心處理 1 張、4 個核心處理 4 張。</p>
+<div class="scroll"><table class="stack"><thead><tr><th>比較</th><th>Strong scaling</th><th>Weak scaling</th></tr></thead><tbody>
+<tr><td>總題目大小</td><td>固定</td><td>隨 \(N\) 等比例放大</td></tr>
+<tr><td>每個處理器的工作</td><td>越來越少</td><td>固定</td></tr>
+<tr><td>理想的執行時間</td><td>\(T(1)/N\)</td><td>維持 \(T(1)\) 不變</td></tr>
+<tr><td>效率</td><td>\(\dfrac{T(1)}{N\,T(N)}\)</td><td>\(\dfrac{T(1)}{T(N)}\)</td></tr>
+<tr><td>對應的定律</td><td>Amdahl</td><td>Gustafson</td></tr>
+<tr><td>回答的問題</td><td>同一題能多快做完</td><td>同樣時間能做多大的題</td></tr></tbody></table></div>
+<figure class="fx"><div class="bxs"><div class="bx"><b>Strong：同一塊蛋糕，越多人分</b><cells>
+1~個 | 0:~ 0:~ 0:~ 0:~ 0:~ 0:~ 0:~ 0:~
+2~個 | 0:~ 0:~ 0:~ 0:~ 1:~ 1:~ 1:~ 1:~
+4~個 | 0:~ 0:~ 1:~ 1:~ 2:~ 2:~ 3:~ 3:~
+</cells>每人的份量變少，時間應該變短。</div><div class="bx"><b>Weak：每人固定兩塊，蛋糕變大</b><cells>
+1~個 | 0:~ 0:~
+2~個 | 0:~ 0:~ 1:~ 1:~
+4~個 | 0:~ 0:~ 1:~ 1:~ 2:~ 2:~ 3:~ 3:~
+</cells>每人的份量不變，時間應該不變。</div></div></figure>
+<p>兩個效率公式不同，很容易用錯。Weak scaling 的題目已經放大 \(N\) 倍，時間不變就是滿分，所以不用再除以 \(N\)。</p>
+
+<h2 id="l1-measure">實際量一次</h2>
+<p>公式要和實測對得起來才有用。先做一支刻意讓 30% 只能序列執行的程式，看看 Amdahl 準不準。</p>
+<code-block src="amdahl_demo.py" title="驗證 Amdahl：α = 0.3"></code-block>
+<out-block note="Python 3.13.18、Numba 0.67.0，4 個虛擬核心，每組取 5 次最小值。這是其中一次執行，每次數字會略有不同。">p=1  measured S=1.00  Amdahl S=1.00
+p=2  measured S=1.54  Amdahl S=1.54
+p=4  measured S=2.09  Amdahl S=2.11</out-block>
+<p>四核心實測 2.09，預測 2.11。實測略低，因為公式沒有算進建立平行區段和同步的時間。這支程式幾乎不碰記憶體，所以才這麼貼近；別期待每支程式都如此。</p>
+<p>接著量 \(\pi\)。它除了最後的加總以外全部可以平行，\(\alpha\) 接近 0，strong 和 weak scaling 都應該接近理想。</p>
+<div class="codes">
+<code-block src="pi_scaling.py" title="Python：Numba prange"></code-block>
+<code-block src="pi_scaling.c" title="C：OpenMP 對照（strong scaling）"></code-block>
+</div>
+<out-block note="同一台機器。C 用 gcc 13.3.0 -fopenmp -Wall -O2。Python 段的 absolute 以序列版為基準，relative 以平行版單 thread 為基準。">Python  serial: pi = 3.141592653590, T = 0.2814 s
+        strong scaling (n 固定)
+        p=1  T=0.2831  absolute=0.99  relative=1.00  E=1.00
+        p=2  T=0.1431  absolute=1.97  relative=1.98  E=0.99
+        p=4  T=0.0711  absolute=3.96  relative=3.99  E=1.00
+        weak scaling (n = p * 50,000,000)
+        p=1  T=0.0710  weak efficiency=1.00
+        p=2  T=0.0712  weak efficiency=1.00
+        p=4  T=0.0726  weak efficiency=0.98
+C       pi = 3.141592653590
+        p=1  T=0.2887 s  S=1.00  E=1.00
+        p=2  T=0.1464 s  S=1.97  E=0.99
+        p=4  T=0.0732 s  S=3.94  E=0.98</out-block>
+<p>先看正確性：兩種語言都得到 3.141592653590。再看效能：四核心接近 4 倍，weak scaling 的時間幾乎不變。程式能這麼好，靠的是 <code>reduction</code>：每個 thread 先加自己的，最後才合併一次。如果大家直接搶同一個 <code>sum</code>，結果會出錯，那是 Lecture 4 的主題。這裡先記得，Numba 的 <code>prange</code> 看到 <code>s += ...</code> 會自動做 reduction，C 必須自己寫出來。</p>
+<p>PyOMP 的寫法和 C 的 directive 幾乎相同，方便對照：</p>
+<code-block src="pi_pyomp.py" title="PyOMP 版本"></code-block>
+<out-block note="PyOMP 0.6.0、Numba 0.67.0、Python 3.13.18，4 個虛擬核心。">p=1  pi=3.141592653590  T=0.2837 s  S=1.00
+p=2  pi=3.141592653590  T=0.1417 s  S=2.00
+p=4  pi=3.141592653590  T=0.0710 s  S=4.00</out-block>
+
+<h2 id="l1-roofline">Roofline model：被運算卡住，還是被記憶體卡住</h2>
+<p class="ctx"><strong>情境。</strong>你把核心數加倍，程式卻一點也沒變快。就像餐廳多請了一倍廚師，但送食材的貨車還是只有一輛，廚師都站著等。要先分清楚<strong>卡在廚師（運算），還是卡在貨車（搬資料）</strong>，才知道錢該花在哪裡。</p>
+<p>前面的模型都假設多一個核心就多一份速度。這對 \(\pi\) 成立，因為它不讀陣列。大多數科學程式要不停從記憶體搬資料，而同一顆 CPU 的核心共用記憶體頻寬。核心再多，資料送不到也只能等。Roofline（Williams、Waterman、Patterson，2009）用一張圖回答：這支程式在這台機器上最多能跑多快，瓶頸是哪一個。</p>
+<p>程式做 \(W\) 次浮點運算，和主記憶體之間搬了 \(Q\) bytes。機器的運算上限是 \(P_\text{peak}\)（FLOPS），記憶體頻寬上限是 \(B\)（bytes/s）。運算至少要 \(W/P_\text{peak}\) 秒，搬資料至少要 \(Q/B\) 秒。假設兩件事可以完全重疊進行，總時間不會短於比較久的那個：</p>
+\[ T \ge \max\!\left(\frac{W}{P_\text{peak}},\ \frac{Q}{B}\right) \]
+<p>速度是 \(P = W/T\)。把 \(T\) 的下限代入，除以最大值就變成取最小值：</p>
+\[ P \le \min\!\left(P_\text{peak},\ B\cdot\frac{W}{Q}\right) = \min\left(P_\text{peak},\ B\cdot I\right), \qquad I = \frac{W}{Q} \]
+<p>\(I\) 叫<strong>運算強度</strong>（arithmetic intensity 或 operational intensity），單位 flops/byte，意思是「每從記憶體搬一個 byte，能做幾次運算」。它主要由程式決定，\(P_\text{peak}\) 和 \(B\) 由機器決定。斜線和水平線相交的位置叫<strong>機器平衡點</strong>（machine balance）：</p>
+\[ I^* = \frac{P_\text{peak}}{B} \]
+<flow cap="把機器想成兩段水管。產量由比較細的那段決定，I 是每單位原料能做多少成品。">
+主記憶體 :: 資料的倉庫
+> 頻寬 B
+Cache :: 每 byte 換 I 次運算
+> 供應速度 B·I
+運算單元 :: 每秒最多 P_peak
+> 取較小者
+實際速度 :: min(P_peak, B·I)
+</flow>
+<p>\(I < I^*\) 時受記憶體頻寬限制（<strong>memory-bound</strong>），加核心或提高時脈幫助不大，應該減少搬資料。\(I > I^*\) 時受運算限制（<strong>compute-bound</strong>），才輪到<strong>向量化</strong>（vectorization，改用 SIMD 指令一次算一排）、更多核心或 GPU 發揮。</p>
+<p class="note">嚴格說，arithmetic intensity 的 \(Q\) 是處理器和 cache 之間的流量，operational intensity 的 \(Q\) 是 cache 和主記憶體之間的流量。Roofline 原論文用後者，講義兩個詞混用。只要畫的是 DRAM 頻寬，就該算 DRAM 流量。</p>
+
+<h3>例：EPYC 9655 上的矩陣乘法</h3>
+<p class="ctx"><strong>情境。</strong>你要在一顆 96 核心的伺服器 CPU 上做矩陣乘法，想先知道<strong>矩陣要多大，才用得滿這些核心？</strong>步驟是先算機器的兩個上限，再算程式的運算強度。</p>
+<p>先算機器。96 核心、2.6 GHz、每週期 32 flops，12 個 DDR5-6400 通道，每通道 51.2 GB/s：</p>
+\[ \begin{aligned} P_\text{peak} &= 96\times2.6\times10^9\times32 = 7.9872\ \text{TFLOPS} \\ B &= 12\times51.2\ \text{GB/s} = 614.4\ \text{GB/s} \\ I^* &= \frac{7987.2\ \text{GFLOPS}}{614.4\ \text{GB/s}} = 13\ \text{flops/byte} \end{aligned} \]
+<p>再算程式。\(n\times n\) 的 <code>double</code> 矩陣相乘，每個最內層迭代做一次乘和一次加，\(W = 2n^3\)。講義假設三個矩陣各只搬一次，\(Q = 3n^2\times8 = 24n^2\) bytes：</p>
+\[ I = \frac{2n^3}{24n^2} = \frac{n}{12}, \qquad B\cdot I = 614.4\times\frac{n}{12} = 51.2\,n\ \text{GFLOPS} \]
+<p>令 \(n/12 = 13\)，得 \(n = 156\)。取 \(n=60\) 時 \(I=5\)，上限是 \(3072\) GFLOPS，受頻寬限制，只有峰值的 38%。取 \(n=600\) 時 \(I=50\)，受運算限制，上限是 7987.2 GFLOPS。</p>
+<aside class="fix"><h3>講義的簡化在哪裡</h3>
+<p>L1_2 第 16 頁自己註明「數字未必準確」。問題有兩個。第一，<code>mat3[i][j] += ...</code> 要先讀再寫，所以 mat3 應算兩次，\(Q = 32n^2\)、\(I = n/16\)，交界點變成 \(n = 16\times13 = 208\)。</p>
+<p>第二點影響更大。「每個元素只搬一次」要求資料載入後一直留在 cache。\(n\) 很大時，照講義的 <code>i-j-k</code> 順序，mat2 沿著行往下讀，每次都踩到新的 cache line，等到再用時早已被擠出去。最壞情況下，每次內層迭代要為 mat2 搬 64 bytes、為 mat1 搬 8 bytes，只做 2 flops：</p>
+\[ I \approx \frac{2}{72} \approx 0.028, \qquad B\cdot I \approx 17\ \text{GFLOPS} \]
+<p>這只有峰值的 0.2%。所以「\(n\) 越大越接近峰值」只對有做 <strong>cache blocking</strong>（把大矩陣切成放得進 cache 的小塊，一塊一塊算完）的實作（例如 BLAS）成立，對這段三層迴圈不成立。考試若照講義出題，用 \(n/12\) 和 156 作答，並寫出「假設資料都留在 cache」。</p></aside>
+
+<h3>例：同一個公式放到 GPU</h3>
+<p class="ctx"><strong>情境。</strong>同一段程式，換到貴很多的 GPU 上會快多少？規格表上 GPU 的運算速度是 CPU 的 3.9 倍，但實際能不能拿到這個倍數，要看程式卡在哪裡。</p>
+<p>講義的 H100 PCIe 96 GB：雙精度 31.04 TFLOPS，頻寬 3.36 TB/s，平衡點 \(31.04/3.36\approx9.24\) flops/byte。現在考慮 <code>a[i] = b[i] + s * c[i]</code>。每圈 2 flops，搬三個 <code>double</code> 共 24 bytes，\(I = 1/12\)，遠低於兩台機器的平衡點：</p>
+\[ \text{CPU: } 614.4\times\tfrac{1}{12} = 51.2\ \text{GFLOPS}, \qquad \text{GPU: } 3360\times\tfrac{1}{12} = 280\ \text{GFLOPS} \]
+<p>GPU 快 5.5 倍，剛好就是頻寬的比值，和峰值 FLOPS 的比值 3.9 無關。<strong>Memory-bound 的程式選硬體要看頻寬。</strong></p>
+
+<figure class="ix" id="ix-roof">
+<h3>互動圖：畫出自己的 roofline</h3>
+<div class="btns" role="group" aria-label="機器"><b>機器</b><button id="rf-m0" type="button">EPYC 9655</button><button id="rf-m1" type="button">H100 PCIe</button></div>
+<div class="btns" role="group" aria-label="程式"><b>程式</b><button id="rf-w0" type="button"><code>a = b + s*c</code>，\(I=1/12\)</button><button id="rf-w1" type="button">矩陣乘法 \(n=60\)，\(I=5\)</button><button id="rf-w2" type="button">矩陣乘法 \(n=600\)，\(I=50\)</button></div>
+<div class="ctl"><label for="rf-p">Peak FLOPS <output id="rf-po"></output></label><input id="rf-p" type="range" min="1" max="5" step="0.001">
+<label for="rf-b">Memory bandwidth <output id="rf-bo"></output></label><input id="rf-b" type="range" min="1" max="4" step="0.001">
+<label for="rf-i">Arithmetic intensity <output id="rf-io"></output></label><input id="rf-i" type="range" min="-6" max="8" step="0.01"></div>
+<svg id="rf-s" role="img" aria-label="roofline 圖"></svg>
+<p class="verdict" id="rf-v" aria-live="polite"></p>
+<figcaption>示意模型，非實測。假設運算與搬資料可完全重疊，能持續達到峰值頻寬與峰值 FLOPS，只考慮主記憶體。真實程式的點會落在屋頂線下方。兩軸都是對數刻度。</figcaption>
+</figure>
+
+<h3>它看不到什麼</h3>
+<p><strong>Roofline 給的是上限，不是預測值。</strong>它不知道負載是否平均、同步花多久，也不處理 latency；不規則的小量存取就算 \(I\) 很高也可能很慢。整個資料集都放得進 cache 時，DRAM 頻寬那條斜線也不適用，應改畫 cache 的頻寬。</p>
+<p>觀察方法是實測 FLOPS 後把點畫上去。離屋頂很遠，表示還有最佳化空間；貼著斜線，就該提高 \(I\)。</p>
+
+<h3>實測：只換迴圈順序</h3>
+<p>上面說 <code>i-j-k</code> 的問題在沿著行讀 mat2。把內兩層對調成 <code>i-k-j</code>，運算次數完全相同，但最內層變成連續讀取。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>i-j-k：b[k][j]，k 往下走</b><cells>
+line~0 | x:1 n:· n:· n:· n:· n:· n:· n:·
+line~1 | x:2 n:· n:· n:· n:· n:· n:· n:·
+line~2 | x:3 n:· n:· n:· n:· n:· n:· n:·
+line~3 | x:4 n:· n:· n:· n:· n:· n:· n:·
+</cells>讀 4 個數，載入 4 條 cache line，每條只用 1 個。</div><div class="bx"><b>i-k-j：b[k][j]，j 往右走</b><cells>
+line~0 | x:1 0:2 0:3 0:4 n:· n:· n:· n:·
+line~1 | n:· n:· n:· n:· n:· n:· n:· n:·
+line~2 | n:· n:· n:· n:· n:· n:· n:· n:·
+line~3 | n:· n:· n:· n:· n:· n:· n:· n:·
+</cells>讀 4 個數，只載入 1 條，後面的已經在 cache 裡。</div></div><figcaption>每一列是一條 64-byte cache line，裝 8 個 <code>double</code>。數字是讀取順序，深色是需要去主記憶體拿的。</figcaption></figure>
+<div class="codes">
+<code-block src="matmul.c" title="C"></code-block>
+<code-block src="matmul.py" title="Python 對照"></code-block>
+</div>
+<out-block note="單一 thread。Intel Xeon 2.1 GHz 虛擬機，L2 每核心 2 MB。gcc 13.3.0 -fopenmp -Wall -O2；Python 3.13.18、Numba 0.67.0、NumPy 2.5.5。各跑兩次，趨勢一致，這裡列第二次。">C       n= 256  ijk 1.57 GFLOPS  ikj 3.73 GFLOPS  same result: yes
+        n= 512  ijk 0.95 GFLOPS  ikj 3.69 GFLOPS  same result: yes
+        n=1024  ijk 0.48 GFLOPS  ikj 3.66 GFLOPS  same result: yes
+Python  n= 256  ijk 1.72 GFLOPS  ikj 8.13 GFLOPS
+        n= 512  ijk 1.33 GFLOPS  ikj 7.72 GFLOPS
+        n=1024  ijk 0.55 GFLOPS  ikj 7.26 GFLOPS</out-block>
+<p><strong>結果一樣，速度差很多。</strong>\(n=1024\) 時，C 版差約 7.6 倍，Numba 版差約 13 倍。更值得看的是趨勢：<code>ijk</code> 隨 \(n\) 變大而變慢，和「\(n\) 越大越接近峰值」正好相反；<code>ikj</code> 大致持平。<code>ikj</code> 除了 cache 用得好，內層連續存取也比較容易向量化，這兩個因素在這次實測裡沒有分開。至於 Numba 的 <code>ikj</code> 比 C 快，推測是兩個編譯器在這組選項下向量化的程度不同，不代表 Python 比 C 快。</p>
+
+<h2 id="l1-seven">七類演算法，七種平行難度</h2>
+<terms>
+網格（grid） | 把空間切成一格一格，每格存一個數值，像把地圖畫成方格記錄各地溫度。
+Stencil | 每格的新值由自己和鄰居的舊值算出來，像照片模糊化：每個像素換成周圍的平均。
+稀疏矩陣（sparse matrix） | 大部分元素是 0 的矩陣，只存非零的部分。例如社群網路，每個人只認識極少數人。
+稠密矩陣（dense matrix） | 幾乎每個元素都不是 0 的矩陣，例如一般的矩陣乘法題。
+FFT（快速傅立葉轉換） | 把訊號拆成不同頻率的波，例如把一段錄音拆成低音和高音。
+Monte Carlo | 用大量隨機嘗試估計答案，例如丟一百萬次骰子估計點數和的機率。
+</terms>
+<p>最後看 HPC 實際在算什麼。Phil Colella 把科學計算歸納成七類。記名稱沒有太大用處，重點是拿剛學的兩個問題去看：它的運算強度高不高，核心之間要不要一直交換資料。</p>
+<div class="scroll"><table class="stack"><thead><tr><th>類別</th><th>計算型態</th><th>通訊型態</th><th>平行化難點</th></tr></thead><tbody>
+<tr><td>Structured grids</td><td>規則網格上反覆做 stencil（鄰點加權和）</td><td>只和相鄰區塊交換邊界</td><td>運算強度低，容易受頻寬限制</td></tr>
+<tr><td>Unstructured grids</td><td>不規則連接的網格，每點工作量不同</td><td>和相鄰分區交換，對象不固定</td><td>需要 graph partitioning 兼顧平衡與通訊</td></tr>
+<tr><td>Dense linear algebra</td><td>矩陣乘法、解線性系統</td><td>矩陣區塊或行列的廣播</td><td>要做 cache blocking；運算強度高，適合 GPU</td></tr>
+<tr><td>Sparse linear algebra</td><td>只處理非零元素</td><td>依非零元素位置而定</td><td>間接存取、資料重用少，常是 memory-bound</td></tr>
+<tr><td>Particle methods</td><td>粒子兩兩作用，直接算是 \(O(N^2)\)</td><td>粒子移動後要重新分配</td><td>粒子聚集造成負載不均</td></tr>
+<tr><td>Spectral methods</td><td>用全域基底函數，核心是 FFT</td><td>all-to-all，全部互相交換</td><td>通訊量大，限制擴展性</td></tr>
+<tr><td>Monte Carlo</td><td>大量獨立的隨機取樣</td><td>幾乎不用，最後彙整一次</td><td>每個樣本耗時不同時要平衡負載；亂數串流要獨立</td></tr></tbody></table></div>
+<figure class="fx"><div class="bxs"><div class="bx"><b>不用溝通：Monte Carlo</b><graph w="240" h="130" r="15">
+0 | 50 35 | 0
+1 | 190 35 | 1
+2 | 50 100 | 2
+3 | 190 100 | 3
+</graph>各算各的，最後彙整一次。</div><div class="bx"><b>只找鄰居：structured grid</b><graph w="240" h="130" r="15">
+0 | 50 35 | 0
+1 | 190 35 | 1
+2 | 50 100 | 2
+3 | 190 100 | 3
+0-1
+0-2
+1-3
+2-3
+</graph>處理器再多，每人的鄰居數也不變。</div><div class="bx"><b>全部互相交換：spectral（FFT）</b><graph w="240" h="130" r="15">
+0 | 50 35 | 0
+1 | 190 35 | 1
+2 | 50 100 | 2
+3 | 190 100 | 3
+0-1
+0-2
+0-3
+1-2
+1-3
+2-3
+</graph>處理器加倍，連線數大約變四倍。</div></div></figure>
+<p>Monte Carlo 這種幾乎不需要溝通的問題叫 <strong>embarrassingly parallel</strong>，意思是「平行得毫不費力」。例如改一千份考卷分給十個人，各改各的。講義也用它形容矩陣乘法，意思是輸出的每個元素可以獨立計算；但它要讀大量共用的輸入，不像 Monte Carlo 那樣完全不受記憶體影響。Structured grid 和 spectral 是一組好對照：前者只跟鄰居講話，後者要跟所有人講話，所以核心數變多時，後者先撞牆。Structured grid 會在 Lecture 4 的 heat equation 再出現，unstructured grid 的切法是 Lecture 6 的主題。</p>
+
+<h2 id="l1-traps">常見陷阱</h2>
+<p>下面這些錯誤，多半是公式記對了，但代錯東西。</p>
+<ul>
+<li><strong>把 \(\alpha\) 當成可平行比例。</strong>講義的 \(\alpha\) 是序列比例，有些教科書用 \(p\) 或 \(f\) 表示可平行比例。題目說「70% 可平行」，\(\alpha\) 是 0.3。</li>
+<li><strong>Weak scaling 的效率又除以 \(N\)。</strong>題目已經放大了，時間不變就是 100%。</li>
+<li><strong>以為 Gustafson 推翻了 Amdahl。</strong>兩者的 \(\alpha\) 分母不同，換算後結果一致。</li>
+<li><strong>用峰值 FLOPS 挑硬體。</strong>先算 \(I\)，和 \(I^*\) 比過再說。</li>
+<li><strong>GB 和 Gb、flop 和 FLOPS 混用。</strong>大寫 B 是 byte，小寫 b 是 bit，差 8 倍。</li>
+</ul>
+<p>計時也有兩個常見的坑，一個在 Python，一個在 C。</p>
+<code-block src="jit_trap.py" title="Python：第一次呼叫包含編譯時間"></code-block>
+<out-block note="Python 3.13.18、Numba 0.67.0。">call 1: 0.1946 s
+call 2: 0.0143 s
+call 3: 0.0150 s</out-block>
+<p>第一次多出來的約 0.18 秒是 <strong>JIT 編譯</strong>（just-in-time，第一次執行時才把 Python 函式翻成機器碼）。如果拿第一次的序列時間除以後面的平行時間，會得到假的超高 speedup。計時前先用小資料呼叫一次。</p>
+<div class="codes">
+<code-block src="intdiv.c" title="錯誤：alpha 變成 0" mark="5"></code-block>
+<code-block src="intdiv_ok.c" title="正確：先轉成 double" mark="5"></code-block>
+</div>
+<out-block note="gcc 13.3.0 -fopenmp -Wall -O2，兩個版本都沒有警告。">錯誤版  alpha = 0.00, S = 4.00
+正確版  alpha = 0.30, S = 2.11</out-block>
+<p>C 的整數相除會捨去小數，<code>3 / 10</code> 是 0，然後才轉成 <code>0.0</code>。算出來的 speedup 剛好是漂亮的 4 倍，編譯器也不會提醒。Python 的 <code>/</code> 沒有這個問題，<code>//</code> 才會。</p>
+
+<h2 id="l1-practice">練習題</h2>
+<p>推測的考法有三種：給時間算 speedup 與 efficiency、比較 Amdahl 與 Gustafson、用 roofline 判斷瓶頸。先自己算，再展開解答。</p>
+
+<details><summary>1. 三個核心各以 0.7 倍頻率與電壓運行。相對於原本的單核心，功率和理論吞吐量是多少？</summary>
+\[ \frac{P}{P_0} = 3\times0.7^3 = 3\times0.343 = 1.029, \qquad \frac{\text{throughput}}{\text{throughput}_0} = 3\times0.7 = 2.1 \]
+<p>功率多約 3%，吞吐量是 2.1 倍。假設電壓能跟頻率等比例下降，忽略漏電，且工作可以完全平行。</p></details>
+
+<details><summary>2. 某程式在 1、2、4、8 個核心上花 60、33、19.5、12.75 秒。寫程式算出各自的 \(S\)、\(E\)、cost，並反推 Amdahl 的 \(\alpha\)。</summary>
+<p>由 \(\dfrac1S = \alpha + \dfrac{1-\alpha}{N}\) 解出 \(\alpha\)：</p>
+\[ \alpha = \frac{\dfrac1S - \dfrac1N}{1 - \dfrac1N} \]
+<div class="codes"><code-block src="serial_fraction.py" title="Python"></code-block><code-block src="serial_fraction.c" title="C"></code-block></div>
+<out-block note="兩種語言輸出相同。">p=2  S=1.818  E=0.909  cost=66.0  alpha=0.100
+p=4  S=3.077  E=0.769  cost=78.0  alpha=0.100
+p=8  S=4.706  E=0.588  cost=102.0  alpha=0.100</out-block>
+<p>三組反推的 \(\alpha\) 都是 0.1，表示損失可以全部用固定的序列部分解釋。如果 \(\alpha\) 隨 \(N\) 上升，就代表還有會隨核心數成長的成本，例如同步或通訊。這個方法叫 Karp–Flatt metric，講義沒有提到，屬於補充。</p></details>
+
+<details><summary>3. 希望 32 個處理器達到至少 16 倍的 speedup，序列比例最多是多少？</summary>
+\[ \alpha \le \frac{1/16 - 1/32}{1 - 1/32} = \frac{0.03125}{0.96875} \approx 0.0323 \]
+<p>最多約 3.2%。只要求 50% 的效率，就已經需要 96.8% 的程式可以平行。</p></details>
+
+<details><summary>4. 某程式在 16 個處理器上執行，序列部分占平行執行時間的 10%。Scaled speedup 是多少？同一個題目的 Amdahl \(\alpha\) 是多少？如果改成 \(\alpha=0.1\) 的固定大小題目，speedup 又是多少？</summary>
+\[ \begin{aligned} S_G(16) &= 0.1 + 16\times0.9 = 14.5 \\ \alpha_A &= \frac{0.1}{14.5} \approx 0.0069 \\ S_A(16)\big|_{\alpha=0.1} &= \frac{1}{0.1 + 0.9/16} = 6.4 \end{aligned} \]
+<p>14.5 和 6.4 的差距來自題目不同。前者占單核心時間的序列比例只有 0.69%，後者是 10%。</p></details>
+
+<details><summary>5. 機器峰值 2 TFLOPS，頻寬 200 GB/s。某 stencil 每個格點做 6 flops，搬 24 bytes。(a) 最高速度？(b) 更新 \(10^8\) 個格點一次至少多久？(c) 預算只夠把核心數或頻寬加倍，選哪個？</summary>
+\[ \begin{aligned} I &= \frac{6}{24} = 0.25\ \text{flops/byte}, \qquad I^* = \frac{2000}{200} = 10\ \text{flops/byte} \\ P &= \min(2000,\ 200\times0.25) = 50\ \text{GFLOPS} \\ T &\ge \frac{6\times10^8\ \text{flops}}{50\times10^9\ \text{flops/s}} = 12\ \text{ms} \end{aligned} \]
+<p>\(I < I^*\)，受頻寬限制，只用到峰值的 2.5%。(c) 選頻寬，速度上限變成 100 GFLOPS。核心加倍只會抬高水平的屋頂，但程式卡在斜線上，上限不變。</p></details>
+
+<details><summary>6. 下列各屬於 concurrent、parallel 還是 distributed？(a) 單核心手機同時播音樂和收訊息 (b) 四核心用 OpenMP 算 \(\pi\) (c) 100 個 node 用 MPI 跑天氣模擬</summary>
+<p>(a) 只有 concurrent，單核心靠快速切換。(b) concurrent 且 parallel，在同一台機器內共用記憶體。(c) 三者都是，多台機器同時計算並靠網路傳訊息。</p></details>
+
+<details><summary>7. 有人說：「我的程式 8 核心比 1 核心快 10 倍，違反 Amdahl's Law，一定量錯了。」這句話對嗎？</summary>
+<p>不一定。Amdahl 假設每單位工作的時間不變，而每個核心分到較少資料後，cache 命中率可能提高。不過也該先排除幾個常見原因：序列時間是否包含 JIT 編譯、基準程式是否沒開最佳化、兩次的題目大小是否相同。可以縮小題目再量一次，如果 superlinear 消失，cache 效應就是合理的解釋。</p></details>
+
+<details><summary>8. 寫一支程式量測 \(\pi\) 的 weak scaling，\(p=1,2,4\)，每個 thread 固定 5 千萬步，印出 weak efficiency。</summary>
+<div class="codes"><code-block src="weak.py" title="Python"></code-block><code-block src="weak.c" title="C"></code-block></div>
+<out-block note="4 個虛擬核心，每組只量一次，因此會有些雜訊。">Python  p=1  n=50000000  pi=3.1415926536  T=0.0715 s  E_weak=1.00
+        p=2  n=100000000  pi=3.1415926536  T=0.0731 s  E_weak=0.98
+        p=4  n=200000000  pi=3.1415926536  T=0.0720 s  E_weak=0.99
+C       p=1  n=50000000  pi=3.1415926536  T=0.0726 s  E_weak=1.00
+        p=2  n=100000000  pi=3.1415926536  T=0.0731 s  E_weak=0.99
+        p=4  n=200000000  pi=3.1415926536  T=0.0735 s  E_weak=0.99</out-block>
+<p>評分時會看三點：<code>n</code> 有沒有跟著 <code>p</code> 放大、效率是不是 \(T(1)/T(p)\) 而沒有再除以 \(p\)、加總有沒有用 reduction。這個評分重點是推測。</p></details>
+
+<details><summary>9. 矩陣乘法的迴圈改成 j-k-i 順序（最內層跑 i），在 C 裡會比 i-j-k 快還是慢？</summary>
+<p>最內層是 <code>c[i][j] += a[i][k] * b[k][j]</code>，跑 <code>i</code> 時 <code>c</code> 和 <code>a</code> 都沿著行往下跳，<code>b[k][j]</code> 固定。每圈有兩個陣列跳列，而 <code>i-j-k</code> 只有 <code>b</code> 一個。所以 <code>j-k-i</code> 最慢。用 gcc 13.3.0 -O2 在同一台機器單 thread 實測，\(n=1024\) 時 <code>i-j-k</code> 約 0.5 GFLOPS，<code>j-k-i</code> 約 0.24 GFLOPS。在 column-major 的 Fortran 裡結論正好相反。</p></details>
+
+<h2 id="l1-errata">講義勘誤整理</h2>
+<p>以下是核對 Lecture 1 原頁後需要留意的地方，包括正文提過的，以及額外發現的幾項。</p>
+<div class="scroll"><table class="stack"><thead><tr><th>頁</th><th>講義寫法</th><th>修正或補充</th></tr></thead><tbody>
+<tr><td>L1_1 p15</td><td>電晶體數量「以及時脈」每 24 個月加倍</td><td>只有電晶體數量；1965 年原預測是每 12 個月，1975 年改為兩年</td></tr>
+<tr><td>L1_1 p15</td><td>電壓也上升時，功率平方成長</td><td>\(V\propto f\) 時約為 \(f^3\)</td></tr>
+<tr><td>L1_1 p23</td><td>GPU 頻寬約為 CPU 的 10 倍</td><td>粗略值；用講義的 H100 與 12-channel EPYC 計算是 5.5 倍</td></tr>
+<tr><td>L1_2 p4</td><td>Absolute speedup 等同 linear speedup</td><td>Absolute 指基準用最佳序列程式；linear 指 \(S(N)=N\)</td></tr>
+<tr><td>L1_2 p7、p11</td><td>兩條定律都用 \(\alpha\)，沒有區分</td><td>分母不同：Amdahl 用單核心時間，Gustafson 用平行執行時間</td></tr>
+<tr><td>L1_2 p15–16</td><td>Operational 與 arithmetic intensity 混用</td><td>前者算 cache 與 DRAM 之間，後者算處理器與 cache 之間</td></tr>
+<tr><td>L1_2 p16</td><td>\(Q=24n^2\)，\(n>156\) 即受運算限制</td><td>漏算 mat3 的讀取（補上後為 \(32n^2\)、\(n=208\)），且假設資料都留在 cache</td></tr>
+</tbody></table></div>
+</section>

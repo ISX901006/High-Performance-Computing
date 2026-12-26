@@ -1,0 +1,178 @@
+<section class="view" id="pre" data-title="先備知識">
+<header class="chap"><h1>先備知識</h1>
+<p class="lead">先看這門課在業界用在哪裡，再補齊工具。後面各講會直接使用 core、cache、GB/s、C 的指標和特徵向量這些工具。這裡先把它們講清楚，已經熟悉的部分可以跳過，用到時再回來查。</p></header>
+
+<h2 id="pre-industry">這門課跟業界有什麼關係</h2>
+<p>業界有很多計算，一台電腦要跑好幾天，甚至記憶體根本放不下。公司的做法是租或買很多機器一起算，而機器很貴。這門課教的就是怎麼把工作拆給很多核心和很多機器，<strong>讓答案仍然正確，錢也不白花</strong>。</p>
+<p>先看一筆帳。假設一個程式有 5% 的部分只能一個核心慢慢做，其餘可以完美分工。租 64 個核心來跑：</p>
+\[ \begin{aligned} S&=\frac{1}{0.05+0.95/64}\approx 15.4\\ E&=\frac{15.4}{64}\approx 24\% \end{aligned} \]
+<p>\(S\) 是加速倍數（speedup），\(E\) 是效率（efficiency），也就是每個核心平均發揮幾成。付了 64 個核心的錢，只快 15.4 倍，約四分之三的錢花在等待。找出那 5% 在哪裡、能不能縮小，就是效能工程師的工作。\(S\) 的式子叫 <strong>Amdahl's law</strong>，<a href="#l1-amdahl">Lecture 1</a> 會推導。</p>
+
+<h3>三個真實的例子</h3>
+<figure class="fx"><div class="bxs">
+<div class="bx"><b>訓練大型語言模型</b><div class="in hl">Llama 3 405B：最多約 16,000 顆 GPU 同時訓練</div><div class="in">每顆 GPU 算一部分</div><div class="arrow">↓ 交換並合併結果</div><div class="in">每顆 GPU 拿到一致的模型，再算下一步</div>對應：集體通訊、網路拓撲</div>
+<div class="bx"><b>天氣預報</b><div class="in hl">ECMWF 的預報模式：曾用 384 個 process，各開 8 個 thread</div><div class="in">把大氣切成很多塊</div><div class="arrow">↓ 每塊各自計算</div><div class="in">和其他塊交換資料，再往前推一個時間步</div>對應：MPI 加 OpenMP、資料切分</div>
+<div class="bx"><b>工程模擬</b><div class="in hl">Ansys Fluent：汽車、飛機周圍的流場</div><div class="in">把網格切成多個 partition</div><div class="arrow">↓ 每個核心負責一塊</div><div class="in">用訊息傳遞交換資料</div>對應：圖切分、MPI</div>
+</div><figcaption>三個領域差很多，骨架卻一樣：切開、各自算、交換、再算。流程經過簡化。數字和做法的來源：<a href="https://arxiv.org/pdf/2407.21783">Llama 3 論文</a>、<a href="https://www.ecmwf.int/sites/default/files/elibrary/2012/14000-performance-ifs-ecmwfs-new-hpcf.pdf">ECMWF 2012 年簡報</a>、<a href="https://ansyshelp.ansys.com/public/Views/Secured/corp/v242/en/flu_ug/flu_ug_parallel_intro.html">Fluent 使用手冊</a>。</figcaption></figure>
+<p>AI 和這門課的關係比表面上近。多 GPU 訓練常用的通訊函式庫 NCCL，官方文件寫明它的介面緊跟 MPI 定義的集體通訊。所以學會 <code>MPI_Allreduce</code>，就看得懂 GPU 之間在交換什麼。Llama 3 的叢集網路用的三層 Clos，也是<a href="#mpi-topo">拓撲那一節</a>的內容。</p>
+
+<h3>每一講在工作上解決什麼</h3>
+<div class="scroll"><table>
+<thead><tr><th>工作上遇到的問題</th><th>需要的能力</th><th>在哪裡學</th></tr></thead><tbody>
+<tr><td>要不要加買機器？買了會快多少？</td><td>估算 speedup、找出瓶頸</td><td><a href="#l1">Lecture 1</a></td></tr>
+<tr><td>程式要編譯，並送上公司的叢集執行</td><td>Linux、Makefile、排程系統</td><td><a href="#l2">Lecture 2</a></td></tr>
+<tr><td>開了更多 thread，反而變慢</td><td>看懂 cache 和 NUMA</td><td><a href="#l3">Lecture 3</a></td></tr>
+<tr><td>平行版偶爾算錯，而且很難重現</td><td>找出 data race（多個 thread 搶改同一份資料）並修正</td><td><a href="#l4">Lecture 4</a>、<a href="#l5">Lecture 5</a></td></tr>
+<tr><td>有些機器很忙，有些閒著</td><td>切分資料、平衡負載</td><td><a href="#l6">Lecture 6</a></td></tr>
+<tr><td>資料太大，一台機器放不下</td><td>MPI、估算通訊時間</td><td><a href="#mpi">Lecture 5 網路與 MPI</a></td></tr>
+</tbody></table></div>
+
+<h3>哪些工作會用到</h3>
+<p>最直接的是 HPC 或效能工程師。以新加坡國家超級電腦中心 NSCC 為例，ASPIRE 2A 就是它的機器，它在 2026 年刊登的 <a href="https://careers.a-star.edu.sg/job/HPC-Performance-Engineer,Frontier,NSCC/589-en_GB/">HPC Performance Engineer 職缺</a>要求熟悉排程系統、OpenMP、MPI、Linux 和 profiler，並具備 C/C++ 與 Python 能力。NVIDIA 同年的<a href="https://jobs.anitab.org/companies/nvidia/jobs/86940737-hpc-performance-engineer">同名職缺</a>也列出 OpenMP、MPI 和 CUDA，那個職缺已停止收件。AI 基礎設施、科學模擬軟體的開發，也會用到同一套能力。</p>
+<p>如果走的是資料科學或一般軟體開發，多半不會親手寫 MPI，而是呼叫 NumPy、PyTorch 這類已經平行化的工具。這門課的用處就變成判斷：程式為什麼慢、該換寫法還是加機器、加了之後為什麼沒有變快。</p>
+<p>課堂例子很小，是為了看清楚原理。算 \(\pi\) 時把每個核心的部分和加起來，和多 GPU 訓練時合併各 GPU 的結果，用的是同一種操作：reduction。真實專案還要加上領域知識、大型程式碼的維護和特定框架，這些不在這門課的範圍內。</p>
+
+<h2 id="pre-machine">一台計算機裡有什麼</h2>
+<p>從外往內看。一座<strong>叢集</strong>（cluster）由許多<strong>節點</strong>（node）組成，每個節點就是一台獨立的電腦，有自己的記憶體和作業系統。節點的主機板上有一個或多個<strong>插槽</strong>（socket），每個插槽裝一顆 CPU。一顆 CPU 裡有很多<strong>核心</strong>（core），每個核心都能獨立執行一串指令。如果把叢集想成一間公司，node 是一棟辦公大樓，socket 是大樓裡的一個樓層，core 是坐在裡面的一位員工。</p>
+<figure class="nest" aria-label="cluster、node、socket、core 的包含關係">
+  <div class="n-node"><b>Node 0</b><div class="n-row">
+    <div class="n-sock"><b>Socket 0</b><div class="n-cores"><i>Core 0<small>L1 L2</small></i><i>Core 1<small>L1 L2</small></i><i>Core 2<small>L1 L2</small></i><i>Core 3<small>L1 L2</small></i></div><span class="n-l3">L3 cache（同一插槽的核心共用）</span></div>
+    <div class="n-sock"><b>Socket 1</b><div class="n-cores"><i>Core 4<small>L1 L2</small></i><i>Core 5<small>L1 L2</small></i><i>Core 6<small>L1 L2</small></i><i>Core 7<small>L1 L2</small></i></div><span class="n-l3">L3 cache（同一插槽的核心共用）</span></div>
+  </div><span class="n-mem">主記憶體 DRAM（整個 node 的核心都能直接讀寫）</span></div>
+  <div class="n-net">網路，例如 InfiniBand</div>
+  <div class="n-node n-other"><b>Node 1</b> 有自己的 DRAM，Node 0 的核心不能直接讀取</div>
+  <figcaption>這張圖的界線決定了程式怎麼寫。在 node 之內，核心可以透過共用記憶體交換資料，用 OpenMP；跨越 node，就必須傳訊息，用 MPI。L3 的共用範圍依 CPU 型號而不同，圖中畫的是常見的簡化情形。</figcaption>
+</figure>
+
+<h2 id="pre-thread">Process 和 thread</h2>
+<p><strong>行程</strong>（process）是一個執行中的程式，作業系統給它一塊獨立的記憶體空間。<strong>執行緒</strong>（thread）是 process 裡的一條執行路線；同一個 process 的 threads 共用同一塊記憶體，但各自有自己的 <strong>stack</strong>（放區域變數的私人空間）和執行位置。</p>
+<p>例如瀏覽器和音樂播放器是兩個 process，一個當掉，另一個照常播放。瀏覽器裡同時下載檔案又捲動頁面，可以是同一個 process 裡的兩個 thread。</p>
+<p>差別在分享資料的代價。<strong>Thread 之間讀寫同一個變數就能溝通，很便宜，但兩個 thread 同時改同一個變數就會出錯。</strong>Process 之間預設看不到彼此的變數，不容易互相干擾，代價是要交換資料就得明確地傳送。這個取捨會一路延伸：<strong>OpenMP 用 thread，MPI 用 process</strong>。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>一個 process，兩個 threads</b><div class="in hl">共用的記憶體：全域變數、heap、陣列</div><div class="cc"><i class="c0">Thread 0<br>自己的 stack</i><i class="c1">Thread 1<br>自己的 stack</i></div>兩個 thread 都能直接改上面那一塊。</div>
+<div class="bx"><b>兩個 processes</b><div class="cc"><i class="c0">Process 0<br>自己的全域變數、heap、stack</i><i class="c1">Process 1<br>自己的全域變數、heap、stack</i></div><div class="arrow">要交換資料，只能送訊息</div>同名的變數 <code>x</code> 是兩份，改了其中一份，另一份不變。</div></div></figure>
+<h3>Python 的 GIL</h3>
+<p><strong>CPython</strong> 是從官網下載的那個標準 Python。它有<strong>全域直譯器鎖</strong>（Global Interpreter Lock, GIL）：<strong>同一時間只有一個 thread 能執行 Python</strong> <strong>位元碼</strong>（bytecode，Python 把你的程式翻譯成的內部指令）。就像一間廚房只有一把菜刀，四個廚師也只能輪流切。所以用 <code>threading</code> 開四個 thread 去跑純 Python 的計算迴圈，四個 thread 只是輪流執行，總時間不會縮短。下面把相同的總工作量分給四個 thread，實測 speedup 約為 1。</p>
+<lanes cap="四個 thread 各有一單位工作。有 GIL 時同一瞬間只有一個在跑，總長度和一個 thread 做完一樣。">
+有~GIL~T0 | 0:1:跑 w:3:等
+有~GIL~T1 | w:1:等 1:1:跑 w:2:等
+有~GIL~T2 | w:2:等 2:1:跑 w:1:等
+有~GIL~T3 | w:3:等 3:1:跑
+編譯後~T0–T3 | 0:1:一起跑完 _:3:
+</lanes>
+<code-block src="gil_demo.py" title="純 Python threading 無法加速 CPU 密集的迴圈"></code-block>
+<out-block note="Python 3.13.18，4 個虛擬核心。時間會隨機器變動。">GIL enabled: True
+1 thread : 0.92 s
+4 threads: 0.93 s  speedup = 0.99</out-block>
+<p>Numba 和 PyOMP 會先把函式編譯成<strong>機器碼</strong>（CPU 直接看得懂的指令），平行區段執行時不需要持有 GIL，因此能真正同時使用多個核心。這份講義的 Python 平行範例都走這條路。Python 3.13 起另有 free-threaded 版本可以關掉 GIL，不過那是另外安裝的版本，不是一般預設的 CPython。</p>
+
+<h2 id="pre-cache">Cache、latency 與 bandwidth</h2>
+<p>核心做一次加法不到 1 ns，但從主記憶體拿一個數字大約要 100 ns。如果每次都等主記憶體，核心大部分時間都在發呆。<strong>快取</strong>（cache）是放在核心旁邊的小而快的記憶體，用來留住最近用過、或接下來很可能會用到的資料。就像把常用的書放在桌上，不用每次都跑圖書館。</p>
+<div class="scroll"><table>
+<thead><tr><th>位置</th><th class="r">延遲的數量級</th><th class="r">容量的數量級</th></tr></thead>
+<tbody><tr><td>L1 cache</td><td class="r">約 1 ns</td><td class="r">數十 KB／核心</td></tr><tr><td>L2 cache</td><td class="r">約 5 ns</td><td class="r">約 1 MB／核心</td></tr><tr><td>L3 cache</td><td class="r">數十 ns</td><td class="r">數十到數百 MB，多核共用</td></tr><tr><td>DRAM</td><td class="r">約 100 ns</td><td class="r">數十 GB 到數 TB</td></tr></tbody></table></div>
+<p>把 1 ns 放大成 1 秒來想像，差距就很具體：</p>
+<div class="bars" style="margin-bottom:20px"><div><span>L1：1 秒</span><i class="c0" style="width:1%;padding:0"></i></div><div><span>L2：5 秒</span><i class="c0" style="width:5%;padding:0"></i></div><div><span>L3：約 30 秒</span><i class="c2" style="width:30%"></i></div><div><span>DRAM：100 秒</span><i class="c1" style="width:100%">核心在這段時間本來可以做上百次加法</i></div></div>
+<p class="note">表中只是幫助建立直覺的數量級，實際數字隨 CPU 型號而不同。</p>
+<p>Cache 搬資料的最小單位不是一個變數，而是一條<strong>快取線</strong>（cache line），在常見的 x86 CPU 上是 64 bytes。一個 <code>double</code> 占 8 bytes，所以一條 cache line 裝得下 \(64/8=8\) 個。讀取 <code>a[0]</code> 時，只要陣列對齊 cache line，<code>a[1]</code> 到 <code>a[7]</code> 會一起進來，接下來的七次讀取幾乎免費。<strong>連續存取快、跳著存取慢</strong>，原因就在這裡。</p>
+<cells cap="深色是還沒讀就必須去主記憶體拿的，藍色是跟著同一條 cache line 進來、幾乎免費的。每次跳 8 格，就每次都要重新去拿。">
+連續讀 | x:a[0] 0:a[1] 0:a[2] 0:a[3] 0:a[4] 0:a[5] 0:a[6] 0:a[7] x:a[8] 0:a[9] 0:a[10] 0:a[11]
+跳著讀 | x:a[0] x:a[8] x:a[16] x:a[24] x:a[32] x:a[40] x:a[48] x:a[56] x:a[64] x:a[72] x:a[80] x:a[88]
+</cells>
+<p class="ctx"><strong>情境。</strong>你要從主記憶體拿資料。有時只拿一個數字，有時一次拿一百萬個，<strong>各要多久？</strong>就像叫外送：騎車過來的時間跟點多少無關，但東西越多，搬上樓越久。</p>
+<p>描述搬資料的速度需要兩個數字。<strong>延遲</strong>（latency）\(L\) 是從提出要求到第一筆資料抵達的時間，單位是秒；<strong>頻寬</strong>（bandwidth）\(B\) 是資料開始流動後每秒能送多少 bytes。搬 \(m\) bytes 的時間可以粗估為</p>
+\[ T(m) = L + \frac{m}{B} \]
+<p>用 \(L = 100\ \text{ns}\)、\(B = 50\ \text{GB/s}\) 代入，看小量和大量資料的差別：</p>
+\[ \begin{aligned} m = 64\ \text{B}: \quad & T = 100\ \text{ns} + \frac{64\ \text{B}}{50\ \text{B/ns}} = 101.28\ \text{ns} \\ m = 1\ \text{MB}: \quad & T = 100\ \text{ns} + \frac{10^6\ \text{B}}{50\ \text{B/ns}} = 20\,100\ \text{ns} \end{aligned} \]
+<lanes axis="各自占總時間的比例" cap="斜線是等待第一筆資料的 latency，藍色是資料真正在流動。">
+搬~64~B | w:98.7:latency~98.7% 0:1.3:
+搬~1~MB | w:0.5: 0:99.5:傳輸~99.5%
+</lanes>
+<p>搬 64 bytes 時，時間幾乎全是 latency；搬 1 MB 時，幾乎全由 bandwidth 決定。所以<strong>「很多次小量搬運」比「一次大量搬運」慢得多</strong>。到了 MPI，這個式子會再出現一次，用來估算傳訊息的時間。</p>
+
+<h2 id="pre-units">單位換算</h2>
+<p><strong>浮點數</strong>（floating-point number）是電腦表示小數的方式，例如 3.14。<strong>浮點運算</strong>（floating-point operation, flop）是一次浮點數的加、減、乘或除。注意大小寫和字尾：<strong>flop 是次數，FLOPS 是每秒幾次</strong>。字首每級差 \(10^3\)：</p>
+\[ \text{G}=10^{9},\quad \text{T}=10^{12},\quad \text{P}=10^{15},\quad \text{E}=10^{18} \]
+<p class="ctx"><strong>情境。</strong>你知道程式總共要算幾次，也知道機器每秒能算幾次，想在執行前估出<strong>大概要跑多久</strong>，好決定要等一下還是先去吃飯。</p>
+<p>計算時把單位一起寫進去約分，最不容易錯。例如一個程式要做 \(6\times10^{12}\) flops，機器持續跑 \(2\ \text{TFLOPS}\)：</p>
+\[ T = \frac{6\times10^{12}\ \text{flops}}{2\times10^{12}\ \text{flops/s}} = 3\ \text{s} \]
+<p>GB/s 除以 GFLOPS 或反過來，\(10^9\) 會互相抵銷。例如 \(\dfrac{800\ \text{Gflops/s}}{100\ \text{GB/s}} = 8\ \text{flops/byte}\)，這正是 roofline 圖橫軸的單位。</p>
+
+<h2 id="pre-limit">比例與極限</h2>
+<p class="ctx"><strong>情境。</strong>搬家總共 10 小時：開車 3 小時，搬箱子 7 小時。找再多朋友來，箱子可以分著搬，車還是要開 3 小時。<strong>最快能縮到幾小時？</strong></p>
+<p>Amdahl's Law 只用到一個極限：\(N\) 越來越大時，\(\dfrac{c}{N}\) 趨近 0。例如總時間是 \(3 + \dfrac{7}{N}\) 秒：</p>
+\[ N=1:\ 10\ \text{s},\qquad N=7:\ 4\ \text{s},\qquad N=70:\ 3.1\ \text{s},\qquad N\to\infty:\ 3\ \text{s} \]
+<lanes axis="秒" cap="藍色是除不動的 3 秒，橘色是可以分給 N 個核心的 7 秒。">
+N~=~1 | 0:3:3 1:7:7 
+N~=~2 | 0:3:3 1:3.5:3.5 _:3.5:
+N~=~7 | 0:3:3 1:1:1 _:6:
+N~=~70 | 0:3:3 1:0.1: _:6.9:
+</lanes>
+<p><strong>除得動的部分會消失，除不動的 3 秒永遠留著。</strong>因此總時間最多只能縮短為原來的 \(\dfrac{3}{10}\)，也就是快 \(\dfrac{10}{3}\approx3.33\) 倍。整條 Amdahl's Law 就是把這個觀察寫成通式。</p>
+
+<h2 id="pre-integral">數值積分與 \(\pi\)</h2>
+<p class="ctx"><strong>情境。</strong>你有一條曲線，想知道它底下的面積。這種問題到處都有：車速對時間畫成曲線，底下的面積就是行駛距離。電腦不會解積分，只會加減乘除，所以要<strong>把面積變成一堆長方形的加總</strong>。課堂選這條曲線，是因為答案剛好是 \(\pi\)，算完馬上知道對不對。</p>
+<p>因為 \(\arctan x\) 的導數是 \(\dfrac{1}{1+x^2}\)，所以</p>
+\[ \int_0^1 \frac{4}{1+x^2}\,dx = 4\arctan(1) - 4\arctan(0) = 4\cdot\frac{\pi}{4} = \pi \]
+<p>電腦不解這個積分，而是把 \([0,1]\) 切成 \(n\) 段，每段寬 \(\Delta x = 1/n\)，用中點的高度當長方形的高，再全部加起來，這叫<strong>中點法</strong>（midpoint rule）：</p>
+\[ \pi \approx \sum_{i=0}^{n-1} \frac{4}{1+x_i^2}\,\Delta x, \qquad x_i = (i+0.5)\,\Delta x \]
+<p>用 \(n=2\) 手算一次。\(\Delta x = 0.5\)，中點是 \(0.25\) 和 \(0.75\)：</p>
+\[ \left(\frac{4}{1+0.0625} + \frac{4}{1+0.5625}\right)\times 0.5 = (3.7647 + 2.5600)\times 0.5 = 3.1624 \]
+<figure class="fx"><div class="bxs"><div class="bx"><b>切 2 段：3.1624</b><svg class="fig" viewBox="0 0 280 175" style="--w:300px" role="img" aria-label="2 個長方形近似曲線下的面積"><rect x="30.0" y="37.1" width="115.0" height="112.9" class="g0" style="stroke-width:1.5"/><rect x="145.0" y="73.2" width="115.0" height="76.8" class="g1" style="stroke-width:1.5"/><polyline points="30.0,30.0 35.8,30.1 41.5,30.3 47.2,30.7 53.0,31.2 58.8,31.8 64.5,32.6 70.2,33.6 76.0,34.6 81.8,35.8 87.5,37.1 93.2,38.4 99.0,39.9 104.8,41.5 110.5,43.1 116.2,44.8 122.0,46.6 127.8,48.4 133.5,50.2 139.2,52.1 145.0,54.0 150.8,55.9 156.5,57.9 162.2,59.8 168.0,61.8 173.8,63.7 179.5,65.6 185.2,67.6 191.0,69.5 196.8,71.3 202.5,73.2 208.2,75.0 214.0,76.8 219.8,78.6 225.5,80.3 231.2,82.0 237.0,83.7 242.8,85.3 248.5,86.9 254.2,88.5 260.0,90.0" fill="none" stroke="var(--ink)" stroke-width="2.5"/><text x="30" y="168" text-anchor="middle">0</text><text x="260" y="168" text-anchor="middle">1</text></svg></div><div class="bx"><b>切 8 段：3.1429</b><svg class="fig" viewBox="0 0 280 175" style="--w:300px" role="img" aria-label="8 個長方形近似曲線下的面積"><rect x="30.0" y="30.5" width="28.8" height="119.5" class="g0" style="stroke-width:1.5"/><rect x="58.8" y="34.1" width="28.8" height="115.9" class="g1" style="stroke-width:1.5"/><rect x="87.5" y="40.7" width="28.8" height="109.3" class="g2" style="stroke-width:1.5"/><rect x="116.2" y="49.3" width="28.8" height="100.7" class="g3" style="stroke-width:1.5"/><rect x="145.0" y="58.8" width="28.8" height="91.2" class="g0" style="stroke-width:1.5"/><rect x="173.8" y="68.5" width="28.8" height="81.5" class="g1" style="stroke-width:1.5"/><rect x="202.5" y="77.7" width="28.8" height="72.3" class="g2" style="stroke-width:1.5"/><rect x="231.2" y="86.1" width="28.8" height="63.9" class="g3" style="stroke-width:1.5"/><polyline points="30.0,30.0 35.8,30.1 41.5,30.3 47.2,30.7 53.0,31.2 58.8,31.8 64.5,32.6 70.2,33.6 76.0,34.6 81.8,35.8 87.5,37.1 93.2,38.4 99.0,39.9 104.8,41.5 110.5,43.1 116.2,44.8 122.0,46.6 127.8,48.4 133.5,50.2 139.2,52.1 145.0,54.0 150.8,55.9 156.5,57.9 162.2,59.8 168.0,61.8 173.8,63.7 179.5,65.6 185.2,67.6 191.0,69.5 196.8,71.3 202.5,73.2 208.2,75.0 214.0,76.8 219.8,78.6 225.5,80.3 231.2,82.0 237.0,83.7 242.8,85.3 248.5,86.9 254.2,88.5 260.0,90.0" fill="none" stroke="var(--ink)" stroke-width="2.5"/><text x="30" y="168" text-anchor="middle">0</text><text x="260" y="168" text-anchor="middle">1</text></svg></div></div><figcaption>曲線是 \(4/(1+x^2)\)。長方形有一角凸出、一角不足，大致互相抵銷。右圖的顏色示範把長方形輪流分給四個核心。</figcaption></figure>
+<p>只切兩段就已經接近 3.1416。每個長方形的高度彼此無關，可以分給不同核心算；唯一需要合作的是最後的加總。<strong>平行化的難處全部集中在那個加號</strong>，這也是它適合拿來教學的原因。</p>
+
+<h2 id="pre-c">讀懂 C：用 Python 對照</h2>
+<p>講義的程式是 C。目標是看得懂並能判斷對錯，先掌握四件事就夠讀後面的程式。</p>
+<div class="codes">
+<code-block src="c_basics.c" title="C"></code-block>
+<code-block src="c_basics.py" title="Python 對照"></code-block>
+</div>
+<out-block note="C：gcc 13.3.0，-fopenmp -Wall -O2，編譯沒有警告。Python 3.13.18、NumPy 2.5.5。">C       sum = 21.0
+        p[3] = 4.0, a[1][0] = 4.0
+        a[0][0] to a[0][1]: 8 bytes
+        a[0][0] to a[1][0]: 24 bytes
+Python  sum = 21.0
+        p[3] = 4.0 , a[1,0] = 4.0
+        strides = (24, 8)</out-block>
+<p>第一，變數要先宣告型別。<code>int</code> 是整數，<code>double</code> 是 8 bytes 浮點數，和 Python 的 <code>float</code> 相同。第二，<code>for (起始; 條件; 每圈結束後做的事)</code> 對應 Python 的 <code>range</code>；在小括號裡宣告的 <code>i</code> 離開迴圈就不存在，這叫<strong>作用域</strong>（scope）。第三，區域變數不會自動歸零，忘了寫 <code>= 0.0</code>，裡面就是無法預期的值。第四，<strong>指標</strong>（pointer）存的是<strong>位址</strong>（address，變數住在記憶體的幾號格子），就像存的是門牌號碼，不是房子本身。<code>&amp;x</code> 取得 <code>x</code> 的位址，<code>p[3]</code> 是從 <code>p</code> 往後數第 3 個元素。</p>
+<div class="bxs"><div class="bx"><b>int x = 7; int *p = &amp;x;</b><cells>
+位址 | n:1000 n:1004 n:1008 n:…
+內容 | 0:7 _:~ 1:1000 _:~
+名字 | n:x _:~ n:p _:~
+</cells><code>p</code> 裡面存的是 <code>x</code> 的位址 1000（示意的數字）。<code>*p</code> 是「去那個位址看」，得到 7。</div>
+<div class="bx"><b>作用域</b><div class="in hl">函式內：<code>sum</code> 從宣告處活到函式結束<div class="in">for 迴圈內：<code>i</code> 只活在這個框</div></div>框內看得到框外的變數，反過來不行。OpenMP 判斷 private 或 shared，看的也是變數宣告在哪個框。</div></div>
+<h3>陣列在記憶體裡怎麼排</h3>
+<p>記憶體是一條長長的一維空間。C 把二維陣列一列接著一列放進去，這叫 <strong>row-major</strong>（以列為主）。</p>
+<figure class="mem"><div class="cells"><span>a[0][0]<b>1</b></span><span>a[0][1]<b>2</b></span><span>a[0][2]<b>3</b></span><span class="alt">a[1][0]<b>4</b></span><span class="alt">a[1][1]<b>5</b></span><span class="alt">a[1][2]<b>6</b></span></div>
+<figcaption>往右一格只差 8 bytes，往下一列差 \(3\times8=24\) bytes。所以 <code>p[3]</code> 就是 <code>a[1][0]</code>。</figcaption></figure>
+<p class="ctx"><strong>情境。</strong>你寫 <code>a[2][5]</code>，電腦要知道去哪一格拿。因為記憶體只有一條線，得把「第幾列、第幾欄」換算成「從頭數第幾個」。</p>
+<p>通式是：\(R\times C\) 的陣列，元素 <code>a[i][j]</code> 位在第 \(i\times C + j\) 個位置。最內層迴圈跑 <code>j</code>，每次讀隔壁，充分利用 cache line；最內層跑 <code>i</code>，每次跳一整列，矩陣夠大時幾乎每次都要重新載入一條 cache line。Lecture 1 的矩陣乘法會實測這個差別。</p>
+
+<h2 id="pre-fd">有限差分：把微分變成加減</h2>
+<p class="ctx"><strong>情境。</strong>一根鐵棒上每隔一公分量一次溫度，量到 10、16、14 度。你想知道<strong>中間那點接下來會升溫還是降溫</strong>。物理告訴我們答案由二次微分決定，但手上只有三個數字，沒有函數可以微分。</p>
+<p>Lecture 4 的 heat equation 用到二次微分。電腦只有一格一格的數值，就用鄰居的差來近似。相鄰兩格間隔 \(h\)，把右邊和左邊的 Taylor 展開相加，一次項會抵銷：</p>
+\[ \begin{aligned} u(x+h)+u(x-h) &\approx 2u(x)+h^2u''(x) \\ \Rightarrow\quad u''(x) &\approx \frac{u(x+h)-2u(x)+u(x-h)}{h^2} \end{aligned} \]
+<cells cap="三格的溫度，h = 1。中間比兩邊的平均高，所以二次微分是負的，熱會往外流，中間會降溫。">
+溫度 | 0:10 1:16 0:14
+權重 | n:+1 n:−2 n:+1
+</cells>
+<p>這種用相鄰格子的差來代替微分的方法，叫<strong>有限差分</strong>（finite difference）。代入得到 \(10-2\times16+14=-8\)。二維只是左右和上下各做一次。<strong>穩態</strong>（steady state，溫度不再改變）時總和是 0，解出來就是「<strong>每一格等於上下左右四格的平均</strong>」，這就是 Lecture 4 的更新公式。</p>
+
+<h2 id="pre-eigen">特徵值與特徵向量</h2>
+<p class="ctx"><strong>情境。</strong>Lecture 6 要把一張網路圖切成兩半，切斷的線越少越好。有一個方法是替每個點打分數，負分的一組、正分的一組，而這組分數正是某個矩陣的特徵向量。所以先弄懂<strong>特徵向量是什麼、怎麼檢查它對不對</strong>。</p>
+<p>矩陣乘上一個向量，通常會同時改變它的方向和長度。有些特別的向量只會被拉長或縮短，方向不變，這就是<strong>特徵向量</strong>（eigenvector）\(x\)；倍率是<strong>特徵值</strong>（eigenvalue）\(\lambda\)：</p>
+\[ Mx=\lambda x \]
+<figure class="fx"><div class="bxs"><div class="bx"><b>一般向量：方向變了</b><svg class="fig" viewBox="0 0 240 170" style="--w:260px" role="img" aria-label="向量 (1,0) 變成 (2,1)"><line x1="20" y1="150" x2="230" y2="150" class="ee"/><line x1="20" y1="150" x2="20" y2="10" class="ee"/><line x1="20" y1="150" x2="160" y2="80" stroke="var(--t1)" stroke-width="4"/><circle cx="160" cy="80" r="6" fill="var(--t1)"/><line x1="20" y1="150" x2="90" y2="150" stroke="var(--t0)" stroke-width="5"/><circle cx="90" cy="150" r="6" fill="var(--t0)"/><text x="104" y="167" text-anchor="middle">x = (1, 0)</text><text x="160" y="66" text-anchor="middle">Mx = (2, 1)</text></svg></div>
+<div class="bx"><b>特徵向量：只變長</b><svg class="fig" viewBox="0 0 240 170" style="--w:260px" role="img" aria-label="向量 (0.5,0.5) 變成 (1.5,1.5)"><line x1="20" y1="150" x2="230" y2="150" class="ee"/><line x1="20" y1="150" x2="20" y2="10" class="ee"/><line x1="20" y1="150" x2="125" y2="45" stroke="var(--t1)" stroke-width="4"/><circle cx="125" cy="45" r="6" fill="var(--t1)"/><line x1="20" y1="150" x2="55" y2="115" stroke="var(--t0)" stroke-width="5"/><circle cx="55" cy="115" r="6" fill="var(--t0)"/><text x="66" y="124" text-anchor="start">x = (0.5, 0.5)</text><text x="136" y="50" text-anchor="start">Mx = 3x</text></svg></div></div><figcaption>\(M=\begin{bmatrix}2&1\\1&2\end{bmatrix}\)。藍色是原來的向量，橘色是乘上 \(M\) 之後。</figcaption></figure>
+<p>怎麼求？把式子移項成 \((M-\lambda I)x=0\)。要有非零的 \(x\)，行列式必須是 0：</p>
+\[ \det\begin{bmatrix}2-\lambda&1\\1&2-\lambda\end{bmatrix} = (2-\lambda)^2-1=0 \ \Rightarrow\ \lambda=1,\ 3 \]
+<p>\(\lambda=3\) 代回得到 \(x_1=x_2\)，也就是圖上的 \((1,1)\) 方向；\(\lambda=1\) 得到 \(x_1=-x_2\)。整個向量乘上任何非零常數（包括 \(-1\)）仍是特徵向量，所以不同軟體給的正負號可能相反。</p>
+<p>檢查別人給的答案比求解容易：乘一次，看是不是等比例。例如三個節點連成一條線，它的矩陣（Lecture 6 會解釋怎麼來的）乘上 \((-1,0,1)\)：</p>
+\[ \begin{bmatrix}1&-1&0\\-1&2&-1\\0&-1&1\end{bmatrix}\begin{bmatrix}-1\\0\\1\end{bmatrix}=\begin{bmatrix}-1\\0\\1\end{bmatrix}=1\cdot x \]
+<graph w="380" h="90" r="17" cap="把 (−1, 0, 1) 寫在節點上，由左到右平順地變化。負的一邊和正的一邊，就是自然的兩組。Lecture 6 用這個性質來切圖。">
+1 | 60 35 | 0 | −1
+2 | 190 35 | n | 0
+3 | 320 35 | 1 | +1
+1-2
+2-3
+</graph>
+</section>

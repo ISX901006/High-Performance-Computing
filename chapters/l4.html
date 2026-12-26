@@ -1,0 +1,346 @@
+<section class="view" id="l4" data-title="Lecture 4 OpenMP">
+<header class="chap"><h1>Lecture 4：用 OpenMP 寫出正確又快的程式</h1>
+<p class="lead">同一支算 \(\pi\) 的程式，從序列版一路改到 reduction。每改一次，就學會一個構件，也知道它為什麼存在。</p></header>
+
+<p>Lecture 3 說明了硬體：threads 共用記憶體，cache coherence 讓副本一致，但不會替你安排先後順序。現在輪到寫程式的人。自己用 pthreads 建立與管理 threads 可以做到所有事，也得處理所有細節。OpenMP 的做法是讓你在原本的 C 程式上加註解式的指令（directive），由編譯器產生平行程式碼。漏掉 <code>-fopenmp</code> 時，那些指令會被忽略，程式仍是合法的序列版。</p>
+<p>方便的代價是容易寫出「能編譯、能執行、答案卻錯」的程式。所以這一講的每個構件都用同樣的順序看：每個 thread 實際做了什麼、結果對不對、花了多少成本。</p>
+
+<terms>
+Directive（指令） | 寫在程式裡、以 <code>#pragma omp</code> 開頭的一行，告訴編譯器「這裡幫我平行化」。
+Clause（子句） | 接在 directive 後面的補充說明，例如 <code>num_threads(4)</code> 是「用四個 thread」。
+構件（construct） | 一個 directive 加上它管到的那段程式。
+Iteration（一圈） | 迴圈跑一次。<code>for</code> 從 0 跑到 9，就有 10 個 iteration。
+同步（synchronization） | 安排 threads 的先後，讓它們不會互相搶或搶先。
+</terms>
+<h2 id="l4-fork">Fork-join：一個變多個，再變回一個</h2>
+<p>像組長自己先準備資料，到了要發傳單時叫來三位組員，四人一起發，全部發完再由組長收尾。<strong>Fork</strong> 是分出去，<strong>join</strong> 是合回來。程式開始時只有一個 thread，稱為 primary thread（舊稱 master）。遇到 <code>#pragma omp parallel</code> 就分出一組 threads，<strong>每一個都執行整個區塊</strong>。區塊結束時大家在隱含的 <strong>barrier</strong>（集合點，全員到齊才往下走）會合，再剩一個繼續。</p>
+<lanes cap="中間那段四個 thread 執行的是同一份程式碼，靠 thread 編號決定各自做什麼。斜線是先做完的 thread 在 barrier 等待。">
+T0 | n:2:序列 0:3:區塊 w:1: n:2:序列
+T1 | _:2: 1:4:區塊 _:2:
+T2 | _:2: 2:2:區塊 w:2: _:2:
+T3 | _:2: 3:3:區塊 w:1: _:2:
+</lanes>
+<div class="code"><header><span>講義的第一支程式（重點部分）</span></header><pre tabindex="0"><code><span class="ln">omp_set_num_threads(4);
+</span><span class="ln">int num;
+</span><span class="ln">#pragma omp parallel
+</span><span class="ln">{
+</span><span class="ln">    int id = omp_get_thread_num();      /* 每個 thread 各有一個 id */
+</span><span class="ln">    printf("Hello from thread %d\n", id);
+</span><span class="ln">    if (id == 0) num = omp_get_num_threads();
+</span><span class="ln">}
+</span><span class="ln">printf("The total number of threads is %d\n", num);
+</span></code></pre></div>
+<p>輸出中固定的是：Hello 出現四次、編號 0 到 3 各一次、總數印在最後。不固定的是四行 Hello 的順序。<code>num</code> 是 shared，但只有 thread 0 寫入，而且在 barrier 之後才被讀取，所以安全。</p>
+<p>設定 thread 數有三個地方：環境變數 <code>OMP_NUM_THREADS</code>、函式 <code>omp_set_num_threads(4)</code>、clause <code>num_threads(4)</code>。同時出現時，越靠近那個區段的越優先，也就是 clause 最優先，環境變數最後。<code>omp_get_num_threads()</code> 在平行區段外回傳 1，想知道預設會開幾個，要用 <code>omp_get_max_threads()</code>。</p>
+
+<h2 id="l4-race">Race condition：更新怎麼遺失</h2>
+<p>你和室友共用一個存錢罐，外面貼著紙條寫「10 元」。兩人同時看到 10，你放 1 元寫上 11，室友也放 1 元寫上 11。罐裡明明有 12 元，紙條卻是 11。這就是 <strong>race condition</strong>（競爭情況）。</p>
+<p>把 \(\pi\) 平行化，最直覺的寫法是在迴圈前加一行 <code>#pragma omp parallel for</code>，讓大家一起加到 <code>sum</code>。這會出錯。<code>sum += i</code> 看起來是一步，<strong>CPU 做的是三步</strong>：把 <code>sum</code> 讀進暫存器、在暫存器裡加、寫回去。別的 thread 可能在你讀和寫之間插進來。</p>
+<figure class="ix" id="ix-race"><h3>互動圖：自己安排交錯順序</h3>
+<p>T0 要加 3，T1 要加 5，<code>sum</code> 從 0 開始，正確答案是 8。按按鈕決定下一步由誰執行。</p>
+<div class="btns"><button type="button" id="ra-0">T0 走一步</button><button type="button" id="ra-1">T1 走一步</button><button type="button" id="ra-back">上一步</button><button type="button" id="ra-reset">重設</button></div>
+<div class="btns"><b>示範</b><button type="button" id="ra-s">依序執行</button><button type="button" id="ra-l">遺失 T0 的更新</button><button type="button" id="ra-m">遺失 T1 的更新</button></div>
+<div id="ra-view" class="scroll"></div><p class="verdict" id="ra-msg" aria-live="polite"></p>
+<figcaption>示意模型，把 <code>sum += i</code> 拆成讀、加、寫三步。共有 20 種交錯順序，只有 2 種得到 8。</figcaption></figure>
+<p><strong>Data race</strong> 的定義是：<strong>至少兩個 thread 存取同一個位址，至少一個是寫入，而且沒有同步</strong>。實測一百萬次加 1：</p>
+<code-block src="race_visible.c" title="race_visible.c" mark="10"></code-block>
+<out-block note="gcc 13.3.0 -fopenmp -Wall -O2，4 個 thread。每次數字都不同；C 標準把 data race 定為未定義行為，連「輸出某個錯誤數字」都不保證。">run 1: sum = 299266 (expected 1000000)
+run 2: sum = 326464 (expected 1000000)
+run 3: sum = 279745 (expected 1000000)
+run 4: sum = 284587 (expected 1000000)
+run 5: sum = 287180 (expected 1000000)</out-block>
+
+<h2 id="l4-pi">π 的五個版本</h2>
+<h3>版本一：每人一格，結果對了但不快</h3>
+<p>既然搶同一個變數會錯，就讓每個 thread 有自己的格子 <code>sum[id]</code>，最後再由一個 thread 加總。講義用 <code>for (i = id; i &lt; N; i += nthreads)</code> 手動分配，像發牌一樣輪流拿。</p>
+<cells cap="上：4 個 thread 輪流拿 iteration。下：sum[0] 到 sum[3] 只占 32 bytes，全擠在同一條 64-byte cache line。">
+iteration | 0:0 1:1 2:2 3:3 0:4 1:5 2:6 3:7 0:8 1:9
+一條~line | 0:sum0 1:sum1 2:sum2 3:sum3 n:· n:· n:· n:·
+</cells>
+<p>沒有兩個 thread 寫同一格，所以沒有 race，答案正確。但四格在同一條 cache line，就是 <a href="#l3-false">false sharing</a>。講義投影片寫「Not Working!」，<strong>意思是沒有達到預期的加速，不是答案錯誤</strong>。</p>
+<h3>版本二：padding</h3>
+<p>把 <code>sum[P]</code> 改成 <code>sum[P][8]</code>，只用每列的第 0 個。一列剛好 64 bytes，任兩個被使用的元素相隔 64 bytes，不可能在同一條 line。缺點是把硬體細節寫死在程式裡，還浪費八分之七的空間。</p>
+<cells>
+line~0 | 0:sum0 w:~ w:~ w:~ w:~ w:~ w:~ w:~
+line~1 | 1:sum1 w:~ w:~ w:~ w:~ w:~ w:~ w:~
+line~2 | 2:sum2 w:~ w:~ w:~ w:~ w:~ w:~ w:~
+line~3 | 3:sum3 w:~ w:~ w:~ w:~ w:~ w:~ w:~
+</cells>
+<h3>版本三：區域變數加一次 critical</h3>
+<p>更好的想法是根本不要用陣列。在平行區段裡宣告 <code>double sum = 0.0;</code>，它在各 thread 自己的 stack 上。迴圈中完全不溝通，最後才用 <code>critical</code>（一次只准一個 thread 進入的區塊）排隊把自己的結果加進 <code>pi</code>，每人只排一次。</p>
+<h3>版本四：reduction</h3>
+<p>四個人數一大箱硬幣，最好的做法是每人先數自己那堆，最後把四個數字加起來。這種「各自算、最後合併」叫 <strong>reduction</strong>（歸約）。版本三的模式太常見，OpenMP 給它一個 clause。<code>reduction(+:sum)</code> 會自動做三件事：替每個 thread 建一份 <code>sum</code> 並設為 0、各自累加、最後把全部副本和原本的 <code>sum</code> 合併。</p>
+<figure class="fx"><svg class="fig" style="--w:560px" viewBox="0 0 460 210" role="img" aria-label="reduction 的三個階段"><g stroke="var(--gray)" stroke-width="1.6" fill="none"><path d="M60 78V112M173 78V112M287 78V112M400 78V112M60 144L200 172M173 144L215 172M287 144L245 172M400 144L260 172"/></g>
+<g stroke-width="2"><g fill="color-mix(in srgb,var(--t0) 20%,var(--bg))" stroke="var(--t0)"><rect x="12" y="46" width="96" height="32" rx="5"/><rect x="12" y="112" width="96" height="32" rx="5"/></g><g fill="color-mix(in srgb,var(--t1) 20%,var(--bg))" stroke="var(--t1)"><rect x="125" y="46" width="96" height="32" rx="5"/><rect x="125" y="112" width="96" height="32" rx="5"/></g><g fill="color-mix(in srgb,var(--t2) 20%,var(--bg))" stroke="var(--t2)"><rect x="239" y="46" width="96" height="32" rx="5"/><rect x="239" y="112" width="96" height="32" rx="5"/></g><g fill="color-mix(in srgb,var(--t3) 20%,var(--bg))" stroke="var(--t3)"><rect x="352" y="46" width="96" height="32" rx="5"/><rect x="352" y="112" width="96" height="32" rx="5"/></g><rect x="165" y="172" width="130" height="32" rx="5" fill="var(--tint)" stroke="var(--ink)"/></g>
+<g text-anchor="middle"><text x="230" y="24">sum = 0，迴圈 0 到 11 分給四個 thread</text><text x="60" y="67">0+1+2</text><text x="173" y="67">3+4+5</text><text x="287" y="67">6+7+8</text><text x="400" y="67">9+10+11</text><text x="60" y="133">3</text><text x="173" y="133">12</text><text x="287" y="133">21</text><text x="400" y="133">30</text><text x="230" y="193">總和 66</text></g></svg><figcaption>中間各算各的，不用溝通。原本 sum 的值也會加進去，所以迴圈前仍然要初始化。</figcaption></figure>
+<p>各運算子的副本初始值是該運算的<strong>單位元素</strong>（identity，加進去不會改變結果的值）：<code>+</code> 是 0，<code>*</code> 是 1，<code>min</code> 是該型別的最大值，<code>max</code> 是最小值，<code>&amp;&amp;</code> 是 1，<code>||</code> 是 0。浮點數加法的結合順序改變了，所以不同 thread 數的結果，最後幾位可能不同，這不是 race。</p>
+<code-block src="pi_versions.c" title="五個版本放在一起比較"></code-block>
+<out-block note="gcc 13.3.0 -fopenmp -Wall -O2，4 個虛擬核心，每版取 3 次最小值。">serial            pi=3.1415926536  T=0.145 s  S=1.00
+naive array       pi=3.1415926536  T=0.078 s  S=1.87
+padded array      pi=3.1415926536  T=0.073 s  S=1.98
+local + critical  pi=3.1415926536  T=0.038 s  S=3.85
+reduction         pi=3.1415926536  T=0.038 s  S=3.83</out-block>
+<p>五個版本答案都對，速度分成兩群。前兩個陣列版每一步都要寫回記憶體（程式裡用 <code>volatile</code> 強迫），後兩個把累加留在暫存器，所以快一倍。這台機器上 padding 帶來的改善不大，原因在 Lecture 3 的實測一節講過；在 false sharing 更嚴重的機器上，差距會更明顯。不論哪種機器，<strong>區域變數或 reduction 都是首選</strong>。</p>
+<h3>Python 對照</h3>
+<p>PyOMP 用 <code>with openmp("...")</code> 包住區塊，字串內容就是去掉 <code>#pragma omp</code> 的 directive。</p>
+<code-block src="omp_py.py" title="PyOMP：critical 與 schedule"></code-block>
+<out-block note="PyOMP 0.6.0、Numba 0.67.0、Python 3.13.18。">pi = 3.1415926536
+schedule(static, 3): [0 0 0 1 1 1 2 2 2 3 3 3]</out-block>
+<aside class="fix"><h3>講義寫法與修正</h3><p>第 17 頁與第 22 頁的平行區段寫 <code>double sum;</code>，沒有初始化，累加會從不確定的值開始，要改成 <code>double sum = 0.0;</code>。第 19 頁的 <code>int sum;</code> 也要改成 <code>int sum = 0;</code>。第 25 頁的 reduction 範例，如果 <code>x</code> 宣告在迴圈外，它是 shared，會有 data race；把 <code>x</code> 宣告在迴圈裡，或加 <code>private(x)</code>。第 5 頁的 <code>$include</code> 應為 <code>#include</code>。</p></aside>
+
+<h2 id="l4-sync">同步：critical、atomic、barrier、ordered</h2>
+<h3>Critical 和 atomic</h3>
+<p><strong><code>critical</code></strong> 像只有一把鑰匙的房間，一次一個 thread 進去，裡面可以放任何程式碼。<strong><code>atomic</code></strong>（不可分割）只保護緊接著的<strong>一個</strong>記憶體更新，例如 <code>x += expr</code>，通常直接用一個硬體指令完成。注意它只保護對 <code>x</code> 的更新，<code>expr</code> 的計算不在保護範圍內。</p>
+<lanes cap="critical 放在迴圈裡：大家大部分時間在排隊，平行變回序列，還多付了鎖的成本。">
+T0 | 0:1:算 x:1:鎖內 0:1:算 w:3:等 x:1:鎖內
+T1 | 1:1:算 w:1:等 x:1:鎖內 1:1:算 w:3:等
+T2 | 2:1:算 w:2:等 x:1:鎖內 2:1:算 w:2:等
+T3 | 3:1:算 w:3:等 x:1:鎖內 3:1:算 w:1:等
+</lanes>
+<p>把成本量出來。一千萬次整數累加，每次都同步，對上 reduction：</p>
+<out-block note="gcc 13.3.0 -fopenmp -Wall -O2，4 個 thread。程式是 sync_cost.c，四種寫法的總和都正確。">serial     sum=5000000  T=0.007 s
+critical   sum=5000000  T=1.416 s
+atomic     sum=5000000  T=0.284 s
+reduction  sum=5000000  T=0.002 s</out-block>
+<p>四個都對，但 critical 比序列版慢兩百倍，atomic 慢約四十倍，只有 reduction 變快。Atomic 快在沒有鎖，但那條 cache line 仍在四個核心間彈跳。選擇的順序因此是：<strong>能用 reduction 就用；只更新單一變數、而且不常發生，用 atomic；要保護好幾行或複雜操作，才用 critical</strong>，並盡量縮短、盡量移出迴圈。</p>
+<p>沒有名字的 critical 全部共用同一把<strong>鎖</strong>（lock，拿到的人才能進去，其他人在外面等），即使寫在程式的不同地方。兩段互不相關時，給它們名字，例如 <code>critical(log)</code> 和 <code>critical(sum)</code>，就不會互等。</p>
+
+<h3>Barrier 和 nowait</h3>
+<p><code>#pragma omp barrier</code> 是集合點，全部到齊才能往下走。它是單獨一行的指令，不管後面的區塊。<code>for</code>、<code>single</code>、<code>sections</code> 結束時都隱含一個 barrier；如果後面的工作不依賴前面的結果，可以加 <code>nowait</code> 拿掉。</p>
+<lanes cap="預設：第一個迴圈各花 10、20、30、40 ms，大家等最慢的；第二個迴圈反過來。總共 80 ms。">
+T0 | 0:1:10 w:3:等 0:4:40
+T1 | 1:2:20 w:2:等 1:3:30 w:1:
+T2 | 2:3:30 w:1: 2:2:20 w:2:等
+T3 | 3:4:40 3:1:10 w:3:等
+</lanes>
+<lanes cap="加上 nowait：做完就接著做下一個迴圈，四個 thread 剛好都是 50 ms。">
+T0 | 0:1:10 0:4:40 _:3:
+T1 | 1:2:20 1:3:30 _:3:
+T2 | 2:3:30 2:2:20 _:3:
+T3 | 3:4:40 3:1:10 _:3:
+</lanes>
+<out-block note="nowait.c 實測，與圖中的估算一致。">default  T=80.3 ms
+nowait   T=50.1 ms</out-block>
+<p>前提是第二個迴圈真的不需要第一個迴圈的結果。如果第二個迴圈讀 <code>a[i+1]</code>，而那格由別的 thread 在第一個迴圈寫入，加了 <code>nowait</code> 就是 race。</p>
+<aside class="fix"><h3>講義寫法與補充</h3><p>第 18 頁把 <code>barrier</code> 後面接一個大括號區塊，看起來像 critical 的用法。Barrier 只保證「所有 Hello 都印完，才開始印後面的數字」，大括號裡的內容仍然會交錯，講義的輸出截圖也看得到數字混在一起。第 16 頁的 critical 只保護印數字的區塊，Hello 沒有被保護，所以可能插在中間。</p></aside>
+
+<h3>Ordered</h3>
+<p>四個人同時批改考卷，但登記成績要照學號順序。<strong><code>ordered</code></strong> 讓迴圈裡的某一段照 iteration 順序執行，其餘部分仍然平行。兩個地方都要寫：迴圈的 <code>parallel for ordered</code>，以及區塊前的 <code>#pragma omp ordered</code>。</p>
+<lanes cap="計算可以同時進行，輸出必須照 0、1、2、3 的順序。">
+T0 | 0:3:算~0 x:1:印~0 _:3:
+T1 | 1:2:算~1 w:2:等 x:1:印~1 _:2:
+T2 | 2:4:算~2 w:1:等 x:1:印~2 _:1:
+T3 | 3:3:算~3 w:3:等 x:1:印~3
+</lanes>
+<p>講義第 20 頁印的是 <code>omp_get_thread_num()</code>，不是 <code>i</code>。10 個 iteration 配 10 個 thread 時，預設 static 分配下，兩者剛好相同，才會印出 0 到 9；換成 4 個 thread 就會看到重複的編號。</p>
+
+<h2 id="l4-for">分配迴圈與變數範圍</h2>
+<h3>parallel、for、parallel for</h3>
+<p><code>parallel</code> 建立 threads，<code>for</code> 把迴圈分給<strong>已經存在</strong>的 threads，<code>parallel for</code> 兩件事一起做。最常見的誤用是在 <code>parallel</code> 裡直接寫迴圈，忘了 <code>for</code>：</p>
+<div class="bxs"><div class="bx"><b>只有 parallel</b><cells>
+T0 | 0:0 0:1 0:2 0:3
+T1 | 1:0 1:1 1:2 1:3
+</cells>每個 thread 都跑完整個迴圈，工作做了兩遍。</div><div class="bx"><b>parallel 加 for</b><cells>
+T0 | 0:0 0:1 _: _:
+T1 | _: _: 1:2 1:3
+</cells>每個 iteration 只由一個 thread 執行。</div></div>
+<p>有好幾個迴圈時，用一個 <code>parallel</code> 包住幾個 <code>for</code>，可以少付幾次建立區段的成本。</p>
+<h3>迴圈能不能平行：看相依性</h3>
+<p><strong>相依性</strong>（dependency）是指這一圈需要別圈的結果。替十個人各倒一杯水，先倒誰都可以，沒有相依性；疊積木要先有第一層才能疊第二層，就有相依性。判斷的方法是問：<strong>把 iteration 的順序打亂，結果會不會變？</strong>講義第 23 頁的 <code>j += 2</code> 每次都依賴上一次的 <code>j</code>，不能直接平行。改寫成只依賴 <code>i</code> 的公式 <code>j = 5 + 2*(i+1)</code>，相依性就消失了。</p>
+<aside class="fix"><h3>講義寫法與修正</h3><p>第 23 頁右邊的版本仍有問題：<code>j</code> 宣告在平行區段外，所以是 shared，所有 thread 寫同一個 <code>j</code>，後面使用時可能讀到別人的值。要加 <code>private(j)</code>，或把 <code>int j</code> 宣告在迴圈裡。我們實測十萬個 iteration，加了最佳化時沒有出錯，用 <code>-O0</code> 才出現 1 個錯誤。這種錯很難靠測試抓到，要靠讀程式。</p></aside>
+
+<h3>shared、private、firstprivate、lastprivate</h3>
+<p><strong>shared</strong> 像白板，大家看到同一份；<strong>private</strong> 像各自的筆記本，寫什麼別人看不到。規則是：平行區段外宣告的變數預設 shared，區段內宣告的是 private，<code>for</code> 的迴圈變數自動 private。<strong>四個 clause 的差別在於「進去時有沒有值」和「出來時留不留」。</strong></p>
+<div class="bxs">
+<div class="bx"><b>shared</b><div class="in hl">外面的 x</div><div class="cc"><i class="c0">T0 用它</i><i class="c1">T1 用它</i></div>只有一份，大家共用</div>
+<div class="bx"><b>private</b><div class="in">外面的 x = 5</div><div class="cc"><i class="c0">x = ?</i><i class="c1">x = ?</i></div>進去是未初始化，出來不帶走</div>
+<div class="bx"><b>firstprivate</b><div class="in hl">外面的 x = 5</div><div class="arrow">複製進去</div><div class="cc"><i class="c0">x = 5</i><i class="c1">x = 5</i></div>出來不帶走</div>
+<div class="bx"><b>lastprivate</b><div class="cc"><i class="c0">x = ?</i><i class="c1">x = 最後一圈的值</i></div><div class="arrow">只有最後一個 iteration 帶出來</div><div class="in hl">外面的 x</div></div></div>
+<code-block src="scoping.c" title="四種範圍一次看完"></code-block>
+<out-block note="gcc 13.3.0。thread 的先後順序每次可能不同；各 thread 印出的數值與最後一行是固定的。">thread 0: a=5 b=0 c=20
+thread 2: a=5 b=2 c=22
+thread 1: a=5 b=1 c=21
+outside : a=5 b=10 c=20 d=49</out-block>
+<p><code>b</code> 和 <code>c</code> 出來後仍是 10 和 20，區段內的修改都丟掉了。<code>d</code> 是 49，因為最後一個 iteration 是 <code>i = 7</code>，不管它由哪個 thread、在什麼時間完成。<code>default(none)</code> 強迫你把每個外部變數都寫清楚，漏寫會編譯失敗，是抓 race 最便宜的方法。</p>
+<h3>firstprivate 不是萬靈丹</h3>
+<p>講義第 29 頁用 <code>firstprivate(tmp)</code> 平行化一個累加 <code>tmp</code> 的迴圈。每個 thread 都從 0 重新數起，結果和序列版不同，而且隨 thread 數改變：</p>
+<out-block note="firstprivate.c，schedule(static)。兩個 thread 時，T1 從 i = 6 重新開始數。">serial      1  1  2  2  3  3  4  4  5  5  6
+p=2         1  1  2  2  3  3  1  1  2  2  3
+p=4         1  1  2  0  1  1  1  1  2  0  1
+fixed p=4   1  1  2  2  3  3  4  4  5  5  6</out-block>
+<p>這段沒有 data race，每次用相同設定執行都一樣，但它算的已經不是原本的問題。正確做法是找出公式 <code>A[i] = i/2 + 1</code>，讓每個 iteration 獨立。<strong>沒有 race 不等於正確。</strong></p>
+
+<h2 id="l4-schedule">排程：誰做哪幾圈</h2>
+<p>十個人打掃一棟樓，如果每人固定分一層，分到餐廳那層的人會掃到最晚，其他人都在等他。<strong>排程</strong>（schedule）就是決定怎麼分。迴圈分給 threads 的方式由 <code>schedule</code> 決定。每圈花的時間差不多時怎麼分都行，差很多時，分法就決定了效能。平行迴圈的時間等於<strong>最慢那個 thread</strong> 的時間，其他人都在等它，這就是<strong>負載平衡</strong>（load balancing，讓每個人的工作一樣多）要處理的事。</p>
+<cells cap="12 圈、4 個 thread，每圈的工作量隨 i 增加。前三列是固定的；後兩列取自一次實際執行，每次可能不同。">
+static | 0:0 0:0 0:0 1:1 1:1 1:1 2:2 2:2 2:2 3:3 3:3 3:3
+static,1 | 0:0 1:1 2:2 3:3 0:0 1:1 2:2 3:3 0:0 1:1 2:2 3:3
+static,3 | 0:0 0:0 0:0 1:1 1:1 1:1 2:2 2:2 2:2 3:3 3:3 3:3
+dynamic,1 | 2:2 3:3 1:1 0:0 2:2 3:3 1:1 0:0 2:2 3:3 1:1 0:0
+guided,1 | 0:0 0:0 0:0 1:1 1:1 1:1 3:3 3:3 2:2 0:0 2:2 1:1
+</cells>
+<p><strong>Chunk</strong> 是一次發出去的圈數。<strong><code>static</code></strong> 在進迴圈前就分好，不寫 chunk 是一人一大塊，寫了 chunk 就輪流發，成本最低，而且結果可以預測。<strong><code>dynamic</code></strong> 是做完一塊再去領下一塊，像銀行叫號，能適應不均的工作，但每次領取都要付同步成本。<strong><code>guided</code></strong> 一開始給大塊，之後依剩餘量逐漸變小，領取次數比 dynamic 少。<code>runtime</code> 等到執行時才看環境變數 <code>OMP_SCHEDULE</code>，方便調整而不用重編。<code>auto</code> 交給編譯器與執行環境決定。</p>
+<p class="ctx"><strong>情境。</strong>有 12 圈要分給 4 個 thread。Guided 說「先給大塊、再給小塊」，那麼<strong>第一塊到底給幾圈？</strong></p>
+<p>Guided 的塊大小約為剩餘圈數除以 thread 數，但不小於指定的 chunk。以 12 圈、4 個 thread 為例：剩 12 給 3，剩 9 給 3（\(9/4\) 進位），剩 6 給 2，剩 4 給 1，之後都是 1。確切算法由實作決定。</p>
+<figure class="ix" id="ix-sched"><h3>互動圖：排程模擬器</h3>
+<div class="btns"><label for="sd-k">排程</label><select id="sd-k"><option value="static">static</option><option value="dynamic">dynamic</option><option value="guided">guided</option></select><label for="sd-w">工作量</label><select id="sd-w"><option value="mandel">Mandelbrot 型</option><option value="tri">三角形（i 越大越久）</option><option value="flat">均勻</option></select></div>
+<div class="ctl"><label for="sd-c">Chunk size <output id="sd-co"></output></label><input type="range" id="sd-c" min="0" max="16" value="0"><label for="sd-p">Thread 數 <output id="sd-po"></output></label><input type="range" id="sd-p" min="2" max="8" value="4"><label for="sd-h">每次領取的成本 <output id="sd-ho"></output></label><input type="range" id="sd-h" min="0" max="20" value="1"></div>
+<b>各圈的工作量，以及由誰執行</b><svg id="sd-bars" style="height:120px" role="img" aria-label="每個 iteration 的工作量"></svg>
+<b>各 thread 的時間軸</b><div id="sd-lanes"></div>
+<div class="stat" id="sd-stat"></div><b>同樣的工作，換一種排程的總時間</b><div class="bars" id="sd-cmp"></div>
+<figcaption>示意模型，非實測。共 48 圈，總工作量固定為 480 單位。static 不計領取成本；dynamic 和 guided 每領一塊付一次。忽略 cache、false sharing 與領取時的互相等待。chunk 設為 0 代表不指定（static 平均切塊，dynamic 和 guided 用 1）。Mandelbrot 型的工作量由 48 列的實際迭代次數縮放而來。</figcaption></figure>
+
+<h3>Mandelbrot：每一列的工作差很多</h3>
+<p class="ctx"><strong>情境。</strong>你要平行產生一張圖，每一列的計算可以分給不同的 thread。但有些列一下就算完，有些列要算很久，而且事先看不出來。<strong>哪一種排程最快？</strong></p>
+<p>Mandelbrot 集合對平面上每個點 \(c\) 重複計算 \(z_{n+1}=z_n^2+c\)，從 \(z_0=0\) 開始，直到 \(|z|>2\) 或達到次數上限。集合外的點幾圈就跳出，集合內的點要跑滿上限。圖片上下邊緣幾乎都在集合外，中間的列都在集合內。</p>
+<figure class="fx"><div class="two"><div><b>圖片</b><canvas id="mb" width="240" height="240" style="width:100%;max-width:320px;display:block" role="img" aria-label="Mandelbrot 集合"></canvas></div><div><b>每一列的迭代次數</b><svg id="mb-r" style="height:320px" role="img" aria-label="每列的工作量"></svg></div></div><figcaption>瀏覽器現場計算，上限 200 次。色帶是 4 個 thread 用 static 切塊時各自負責的列：T1、T2 拿到幾乎全部的工作。</figcaption></figure>
+<out-block note="mandel.c，400×400、上限 1000 次，gcc 13.3.0 -O2，4 個虛擬核心。busy 是各 thread 的計算時間（秒）。">serial     T=0.101 s  S=1.00  busy: 0.101
+static     T=0.052 s  S=1.94  busy: 0.001 0.049 0.052 0.002
+static,1   T=0.026 s  S=3.82  busy: 0.026 0.026 0.026 0.025
+dynamic,1  T=0.025 s  S=4.02  busy: 0.025 0.025 0.025 0.025
+guided,1   T=0.044 s  S=2.32  busy: 0.044 0.030 0.021 0.007</out-block>
+<p>四種平行版本的圖片完全相同，速度差一倍。<code>static</code> 的 T0 和 T3 幾乎沒事做。<code>guided</code> 的結果值得多想一下：它一開始就發出很大的塊，第一塊是空白的上緣，第二塊的 75 列卻正好落在最重的中間，拿到它的 thread 成為瓶頸。Guided 適合「越後面越輕或不可預測」的工作，不是 dynamic 的加強版。<code>static,1</code> 在這裡和 dynamic 一樣好，因為相鄰的列工作量相近，輪流發就平均了，還不用付領取成本。</p>
+<h3>Python 裡的動態分配</h3>
+<p>PyOMP 0.6.0 不支援 <code>schedule(dynamic)</code>、<code>guided</code>、<code>runtime</code>。要在 Python 示範動態分配，可以用 <code>multiprocessing</code> 的 <code>imap_unordered(chunksize=1)</code>：worker 做完一列就領下一列。它用的是多個 process，不是 thread，所以不受 GIL 限制，但參數和結果要在 process 之間複製。</p>
+<code-block src="dynamic_mp.py" title="用 process 示範動態分配"></code-block>
+<out-block note="Python 3.13.18、NumPy 2.5.5，4 個虛擬核心。">serial          T=0.37 s
+block of 50     T=0.19 s  S=1.97  correct=True
+dynamic, 1      T=0.11 s  S=3.24  correct=True</out-block>
+
+<h2 id="l4-task">Single、sections、task</h2>
+<p>不是所有工作都是迴圈。以搬家為例：打電話叫車只要一個人做（<strong>single</strong>）；一人搬床、一人拆燈、一人打包廚房，是固定幾件不同的事（<strong>sections</strong>）；邊整理邊發現新的雜物，就寫成便條貼在牆上，誰有空誰處理（<strong>task</strong>）。這三個構件分別回答：只做一次的事、固定幾件不同的事、數量事先不知道的事。</p>
+<div class="bxs"><div class="bx"><b>single</b><cells>
+T0 | w:等 w:等
+T1 | 1:做 1:做
+T2 | w:等 w:等
+</cells>任一個 thread 做，其他人在結尾等。適合讀檔、初始化、產生 tasks。</div>
+<div class="bx"><b>sections</b><cells>
+T0 | 0:A w:等
+T1 | 1:B 1:B
+T2 | 2:C w:等
+</cells>寫程式時就固定的幾塊，各由一個 thread 做。3 塊用 8 個 thread，也只有 3 個在忙。</div>
+<div class="bx"><b>task</b><cells>
+佇列 | n:t4 n:t5 n:t6
+T0 | 0:t1 0:t3
+T1 | 1:t2
+</cells>執行時才產生，放進佇列，誰有空誰做。適合遞迴、樹、鏈結串列。</div></div>
+<p>Sections 每一塊前都要有 <code>#pragma omp section</code>。實測三次，A、B、C 各印一次，但順序和執行的 thread 都會變。</p>
+<h3>用 task 算 Fibonacci</h3>
+<p class="ctx"><strong>情境。</strong>你要平行化的工作會一直「長出」新工作，像走迷宮，每個路口又分出兩條路。Fibonacci 數列（每一項是前兩項的和：1、1、2、3、5、8）是最小的例子。</p>
+<p>\(F(n)=F(n-1)+F(n-2)\) 每次呼叫生出兩個子問題，形成一棵樹。固定的迴圈分配處理不了，task 可以。</p>
+<figure class="fx"><svg class="fig" style="--w:520px" viewBox="0 0 440 190" role="img" aria-label="fib(4) 的 task 樹"><g stroke="var(--gray)" stroke-width="1.6"><path d="M220 38L130 68M220 38L310 68M130 96L75 126M130 96L185 126M310 96L265 126M310 96L355 126M75 154L45 170M75 154L105 170"/></g><g stroke="var(--ink)" stroke-width="1.5" fill="var(--bg)"><rect x="185" y="10" width="70" height="28" rx="5"/></g><g stroke="var(--t0)" stroke-width="2" fill="color-mix(in srgb,var(--t0) 20%,var(--bg))"><rect x="95" y="68" width="70" height="28" rx="5"/><rect x="45" y="126" width="60" height="28" rx="5"/></g><g stroke="var(--t1)" stroke-width="2" fill="color-mix(in srgb,var(--t1) 20%,var(--bg))"><rect x="275" y="68" width="70" height="28" rx="5"/><rect x="235" y="126" width="60" height="28" rx="5"/></g><g stroke="var(--t2)" stroke-width="2" fill="color-mix(in srgb,var(--t2) 20%,var(--bg))"><rect x="155" y="126" width="60" height="28" rx="5"/></g><g stroke="var(--t3)" stroke-width="2" fill="color-mix(in srgb,var(--t3) 20%,var(--bg))"><rect x="325" y="126" width="60" height="28" rx="5"/></g><g text-anchor="middle"><text x="220" y="29">fib(4)</text><text x="130" y="87">fib(3)</text><text x="310" y="87">fib(2)</text><text x="75" y="145">fib(2)</text><text x="185" y="145">fib(1)</text><text x="265" y="145">fib(1)</text><text x="355" y="145">fib(0)</text><text x="42" y="184">fib(1)</text><text x="110" y="184">fib(0)</text></g></svg><figcaption>每個方塊是一個 task，顏色是某一次執行時負責的 thread。父 task 要等兩個子 task 完成才能相加，這就是 taskwait。</figcaption></figure>
+<code-block src="fib_task.c" title="fib_task.c"></code-block>
+<out-block note="gcc 13.3.0 -O2，4 個 thread，n = 32。">sequential      fib=2178309  T=0.004 s
+task cutoff=2   fib=2178309  T=5.019 s  S=0.00
+task cutoff=20  fib=2178309  T=0.002 s  S=1.61</out-block>
+<p>每一次呼叫都產生 task，比序列版慢一千倍以上：一次加法只要幾奈秒，建立和排程一個 task 卻要數百奈秒。加上 <strong>cutoff</strong>（門檻，工作小於它就不再拆），小於 20 就直接用序列版，才真的變快。<strong>Task 的粒度（granularity，每一份工作的大小）要夠大</strong>，這是使用 task 最重要的判斷。請十個人幫忙，結果每人只摺一張紙，光是交代工作就比自己摺還久。</p>
+<p>正確性靠兩件事。第一，<code>shared(x)</code>：task 內引用的外部區域變數預設是 firstprivate，不寫的話，task 會把結果寫進自己的副本，父 task 的 <code>x</code> 永遠沒有值。第二，<code>taskwait</code>：少了它，<code>return x + y</code> 可能在子 task 完成前就執行。外層的 <code>single</code> 則確保只有一個 thread 啟動遞迴，否則四個 thread 會各算一遍。PyOMP 也支援 task，寫法相同：</p>
+<code-block src="fib_task.py" title="PyOMP 的 task"></code-block>
+<out-block note="PyOMP 0.6.0。">832040 832040</out-block>
+
+<h2 id="l4-collapse">巢狀迴圈：collapse 與相依性</h2>
+<p><code>parallel for</code> 只切最外層。外層只有 4 圈、卻有 16 個 thread 時，12 個沒事做。<code>collapse(2)</code> 把兩層迴圈攤平成一個，再拿去分。</p>
+<div class="bxs"><div class="bx"><b>沒有 collapse</b><cells>
+r=0 | 0:T0 0:T0 0:T0 0:T0
+r=1 | 1:T1 1:T1 1:T1 1:T1
+</cells>2 列只能餵飽 2 個 thread</div><div class="bx"><b>collapse(2)</b><cells>
+r=0 | 0:T0 0:T0 1:T1 1:T1
+r=1 | 2:T2 2:T2 3:T3 3:T3
+</cells>8 格分給 4 個 thread</div></div>
+<p>前提是兩層之間沒有其他程式碼，而且<strong>所有格子彼此獨立</strong>。講義第 44 頁的例子 <code>x[r][c] += fn(x[r-1][c], x[r][c-1])</code> 就不獨立：每格需要上面和左邊的新值，直接 collapse 會有 data race。</p>
+
+<h3>Heat equation 與 Gauss–Seidel</h3>
+<p class="ctx"><strong>情境。</strong>一塊方形鐵板，四個邊各維持固定的溫度，例如上邊 100 度、其他三邊 0 度。放很久之後，<strong>板子中間每一點是幾度？</strong>描述熱怎麼流動的公式叫<strong>熱傳方程式</strong>（heat equation），其中 \(u\) 是溫度，\(\alpha\) 是材料導熱的快慢。電腦的做法是把板子切成格子，算出每一格的溫度。</p>
+<p>熱傳方程式是 \(\dfrac{\partial u}{\partial t} = \alpha\left(\dfrac{\partial^2 u}{\partial x^2} + \dfrac{\partial^2 u}{\partial y^2}\right)\)，穩定後左邊為 0。先說明怎麼變成程式。二階導數用前後兩點近似，這叫<strong>有限差分</strong>（finite difference），<a href="#pre-fd">先備知識</a>用鐵棒的例子算過一次：</p>
+\[ \frac{\partial^2 u}{\partial x^2} \approx \frac{u_{i+1,j} - 2u_{i,j} + u_{i-1,j}}{h^2} \]
+<p>它來自兩次相減：右邊斜率是 \((u_{i+1,j}-u_{i,j})/h\)，左邊斜率是 \((u_{i,j}-u_{i-1,j})/h\)，斜率的差再除以 \(h\)。把 \(x\) 和 \(y\) 兩個方向相加並設為 0，解出 \(u_{i,j}\)：</p>
+\[ u_{i,j} = \frac{u_{i+1,j}+u_{i-1,j}+u_{i,j+1}+u_{i,j-1}}{4} \]
+<p><strong>穩定時，每一點都是四個鄰居的平均。</strong>於是反覆把每格換成鄰居平均，直到不再變化。<strong>Jacobi</strong> 法用另一個陣列存新值，每格都讀上一輪的舊值，所以完全平行。<strong>Gauss–Seidel</strong> 直接改在原陣列上，掃到某格時，上方和左方已經是新值，<strong>收斂</strong>（converge，數值越來越接近最後答案、不再變動）比較快，但也因此有了相依性。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>更新一格要讀什麼</b><svg class="fig" style="--w:240px" viewBox="0 0 200 170"><g stroke="var(--gray)" stroke-width="1.6"><path d="M100 48V70M100 118V98M58 84H82M142 84H118"/></g><g stroke-width="2"><rect x="80" y="14" width="40" height="34" rx="5" fill="color-mix(in srgb,var(--t0) 22%,var(--bg))" stroke="var(--t0)"/><rect x="18" y="67" width="40" height="34" rx="5" fill="color-mix(in srgb,var(--t0) 22%,var(--bg))" stroke="var(--t0)"/><rect x="142" y="67" width="40" height="34" rx="5" fill="var(--soft)" stroke="var(--gray)"/><rect x="80" y="118" width="40" height="34" rx="5" fill="var(--soft)" stroke="var(--gray)"/><rect x="82" y="69" width="36" height="30" rx="5" fill="var(--ink)" stroke="var(--ink)"/></g><g text-anchor="middle"><text x="100" y="36">新</text><text x="38" y="89">新</text><text x="162" y="89">舊</text><text x="100" y="140">舊</text><text x="100" y="89" style="fill:var(--bg);stroke:none">i,j</text></g></svg></div><div class="bx"><b>誰必須先完成</b><p>上方 \((i-1,j)\) 和左方 \((i,j-1)\) 要先算完。</p><p>同一條反對角線（\(i+j\) 相同）上的格子互不需要，可以同時算。這條線像波一樣往右下推進，叫 wavefront。</p></div></div></figure>
+<figure class="ix" id="ix-wave"><h3>互動圖：wavefront 推進</h3>
+<div class="btns"><button type="button" id="wv-prev">上一步</button><button type="button" id="wv-next">下一步</button><button type="button" id="wv-play">播放</button><button type="button" id="wv-reset">重設</button></div>
+<div class="ctl"><label for="wv-n">內部格點 n × n <output id="wv-no"></output></label><input type="range" id="wv-n" min="4" max="12" value="8"><label for="wv-p">Thread 數 <output id="wv-po"></output></label><input type="range" id="wv-p" min="1" max="8" value="4"></div>
+<div id="wv-grid"></div><p class="verdict" id="wv-msg" aria-live="polite"></p><div class="stat" id="wv-stat"></div>
+<figcaption>示意模型，非實測。假設每格花 1 個單位時間，沒有同步成本。黑色是這一步可以同時計算的格子，藍色已完成，灰色還在等。點任一格可看它在等誰。</figcaption></figure>
+<p class="ctx"><strong>情境。</strong>你有很多核心，想知道照 wavefront 的順序做，<strong>最多能快幾倍</strong>。看第一步就懂限制在哪裡：左上角只有一格能算，核心再多也幫不上忙。</p>
+<p>\(n\times n\) 個格子有 \(2n-1\) 條反對角線，thread 無限多時也要 \(2n-1\) 步，所以 speedup 上限是 \(\dfrac{n^2}{2n-1}\)。\(n=8\) 時是 \(64/15\approx4.27\)，再多 thread 也沒用。開頭和結尾的線很短，平行度不足是這個方法的天性。</p>
+<p>OpenMP 用 <code>ordered(2)</code> 加上 <code>depend</code> 表達這個相依性。<code>sink</code> 是「等這幾格完成」，<code>source</code> 是「我完成了，通知等我的人」。</p>
+<code-block src="heat.c" title="heat.c：錯誤版與正確版" mark="29,42,44"></code-block>
+<out-block note="gcc 13.3.0 -fopenmp -Wall -O2，10×10 格、100 輪、4 個 thread，各重複 200 次，與序列版逐格比較。">collapse only   : 200 of 200 runs differ from serial
+ordered depend  : 0 of 200 runs differ from serial</out-block>
+<p>只用 collapse 時，200 次都和序列版不同。這裡的「不同」是指某一輪的數值不同；兩者若持續迭代，多半會逼近同一個穩定解，但過程不可重現，也違反 Gauss–Seidel 的定義。格子這麼小時，每格都要同步，平行版不會比較快，實務上會把許多格合成一塊再做 wavefront。OpenMP 5.2 起，這個語法改名為 <code>ordered doacross(sink: ...)</code> 與 <code>doacross(source:)</code>，舊寫法已標為棄用，講義用的是舊寫法。</p>
+<p>Python 沒有 ordered depend 可用，但可以直接照反對角線寫，內層用 <code>prange</code>：</p>
+<code-block src="gs_wave.py" title="Numba：明確的 wavefront"></code-block>
+<out-block note="Numba 0.67.0，4 個虛擬核心。">n=  10  identical: True  serial 0.0000 s  wavefront 0.0050 s
+n=2000  identical: True  serial 0.0669 s  wavefront 0.1646 s</out-block>
+<p>結果逐位相同，正確性沒有問題，速度卻比序列版慢。每條反對角線都要重新分配工作並同步一次，而且沿著斜線存取，每格都在不同的 cache line。這是一個誠實的例子：<strong>找到了平行度，不代表會更快</strong>。</p>
+
+<h2 id="l4-affinity">Thread affinity：固定 thread 的位置</h2>
+<p>作業系統可能在執行途中把 thread 搬到別的核心。搬走之後，原本 cache 裡的資料要重新載入；如果搬到另一個 socket，資料還會變成遠端的。就像你在圖書館把書攤滿一張桌子，卻每十分鐘被要求換座位。<strong>Affinity</strong>（綁定）就是規定 thread 可以待在哪裡。<code>OMP_PLACES</code> 定義有哪些位置，<code>OMP_PROC_BIND</code> 決定怎麼放。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>close：靠在一起</b><div class="cc"><i class="c0">T0</i><i class="c1">T1</i><i class="c2">T2</i><i class="c3">T3</i></div><div class="arrow">Socket 0</div><div class="cc"><i class="cn">空</i><i class="cn">空</i><i class="cn">空</i><i class="cn">空</i></div><div class="arrow">Socket 1</div>共用 L3，適合 threads 經常交換資料。</div>
+<div class="bx"><b>spread：盡量分散</b><div class="cc"><i class="c0">T0</i><i class="cn">空</i><i class="c1">T1</i><i class="cn">空</i></div><div class="arrow">Socket 0</div><div class="cc"><i class="c2">T2</i><i class="cn">空</i><i class="c3">T3</i><i class="cn">空</i></div><div class="arrow">Socket 1</div>用到兩邊的記憶體頻寬，適合 memory-bound 的程式。</div></div></figure>
+<p>還有 <code>primary</code>（舊名 master），把所有 thread 放在 primary thread 的位置，通常只會更慢。<code>OMP_PLACES</code> 可以是 <code>threads</code>、<code>cores</code>、<code>sockets</code>，或明確列出編號如 <code>"{0},{2},{4},{6}"</code>。</p>
+<aside class="fix"><h3>講義寫法與修正</h3><p>第 52 頁的 <code>OMP_PLACES="{0,2,4,6}"</code> 只定義了<strong>一個</strong>位置，裡面包含四個 CPU，所有 thread 都能在這四個之間移動。想讓四個 thread 各占一個，要寫成四個位置 <code>"{0},{2},{4},{6}"</code>。</p></aside>
+<div class="code"><header><span>在終端機比較</span></header><pre tabindex="0"><code><span class="ln">export OMP_NUM_THREADS=4 OMP_DISPLAY_ENV=true
+</span><span class="ln">OMP_PLACES=cores OMP_PROC_BIND=close  ./affinity
+</span><span class="ln">OMP_PLACES=cores OMP_PROC_BIND=spread ./affinity
+</span></code></pre></div>
+<out-block note="gcc 13.3.0，略去 OMP_DISPLAY_ENV 的內容。測試機是一個 socket、4 個核心，thread 數等於核心數，所以 close 和 spread 都是一人一核，看不出差別。印出的先後順序每次可能不同，但綁定後 thread 編號和 CPU 的對應固定。">close   Thread 1 running on CPU 1
+        Thread 0 running on CPU 0
+        Thread 3 running on CPU 3
+        Thread 2 running on CPU 2
+spread  Thread 0 running on CPU 0
+        Thread 3 running on CPU 3
+        Thread 2 running on CPU 2
+        Thread 1 running on CPU 1</out-block>
+<code-block src="affinity.c" title="affinity.c"></code-block>
+<p>其他常用的環境變數：<code>OMP_STACKSIZE</code> 是每個 thread 的 stack 大小，大型區域陣列造成 segmentation fault 時要調大；<code>OMP_DISPLAY_ENV</code> 會印出所有設定，用來確認環境變數真的生效。</p>
+
+<h2 id="l4-choose">該用哪個構件</h2>
+<p>把這一講濃縮成一串問題，由上往下回答。</p>
+<div class="scroll"><table class="stack"><thead><tr><th>情況</th><th>用什麼</th><th>注意</th></tr></thead><tbody>
+<tr><td>獨立的迴圈，每圈時間相近</td><td><code>parallel for</code></td><td>預設排程就好</td></tr>
+<tr><td>獨立的迴圈，每圈時間差很多</td><td><code>schedule(static,1)</code> 或 <code>dynamic</code></td><td>chunk 太小成本高</td></tr>
+<tr><td>累加、最大、最小</td><td><code>reduction</code></td><td>原變數要初始化</td></tr>
+<tr><td>偶爾更新單一共用變數</td><td><code>atomic</code></td><td>只保護一個更新</td></tr>
+<tr><td>保護多行程式</td><td><code>critical</code></td><td>移出迴圈，縮短內容</td></tr>
+<tr><td>只做一次</td><td><code>single</code></td><td>結尾有隱含 barrier</td></tr>
+<tr><td>固定幾件不同的事</td><td><code>sections</code></td><td>塊數就是平行度上限</td></tr>
+<tr><td>遞迴或數量未知</td><td><code>task</code></td><td>要有 cutoff，注意 <code>shared</code></td></tr>
+<tr><td>巢狀迴圈，外層圈數少</td><td><code>collapse(2)</code></td><td>每格必須獨立</td></tr>
+<tr><td>依賴上方與左方</td><td><code>ordered(2)</code> 加 <code>depend</code></td><td>平行度受限於 wavefront</td></tr></tbody></table></div>
+
+<h2 id="l4-practice">練習題</h2>
+<p>下面的題目練讀程式和改錯。Q1 到 Q3 的完整解答在 <a href="#l5">Lecture 5</a>。</p>
+<details><summary>1. int x = 5; 之後 #pragma omp parallel private(x) num_threads(2) 的區塊裡寫 x = x + 1; 並印出 x，會印什麼？</summary><p>不確定。<code>private(x)</code> 的副本沒有初始化，<code>x + 1</code> 讀的是未定義的值。想從 5 開始，要用 <code>firstprivate(x)</code>，這時兩個 thread 都印 6，區塊外的 <code>x</code> 仍是 5。</p></details>
+<details><summary>2. 平行區段裡寫 #pragma omp for nowait 計算 sum（shared，用 reduction），下一行立刻讀取 sum。對嗎？</summary><p>錯。加了 <code>nowait</code>，reduction 的合併結果要等到後面的 barrier 才保證完成。拿掉 <code>nowait</code>，或在讀取前加 <code>#pragma omp barrier</code>。</p></details>
+<details><summary>3. 16 圈、4 個 thread，schedule(static,2)。thread 1 負責哪幾圈？若第 i 圈花 i+1 個單位時間，總時間多少？</summary><p>chunk 依序是 (0,1)、(2,3)、(4,5)、(6,7)、(8,9)……輪流發，thread 1 拿到 2、3、10、11。各 thread 的時間：</p>\[ \begin{aligned} T_0&: 1+2+9+10=22, & T_1&: 3+4+11+12=30\\ T_2&: 5+6+13+14=38, & T_3&: 7+8+15+16=46 \end{aligned} \]<p>總時間是最大值 46。總工作量 136，speedup 是 \(136/46\approx2.96\)。</p></details>
+<details><summary>4. 找出陣列 a 的最大值，寫出平行版（C 與 Python）。</summary>
+<div class="codes"><div class="code"><header><span>C</span></header><pre tabindex="0"><code><span class="ln">double m = a[0];
+</span><span class="ln">#pragma omp parallel for reduction(max:m)
+</span><span class="ln">for (long i = 1; i &lt; n; i++)
+</span><span class="ln">    if (a[i] &gt; m) m = a[i];
+</span></code></pre></div><div class="code"><header><span>Python（Numba）</span></header><pre tabindex="0"><code><span class="ln">@njit(parallel=True)
+</span><span class="ln">def pmax(a):
+</span><span class="ln">    m = a[0]
+</span><span class="ln">    for i in prange(1, len(a)):
+</span><span class="ln">        m = max(m, a[i])      # 辨識為 max reduction
+</span><span class="ln">    return m
+</span></code></pre></div></div><p>兩段都已實際執行並核對結果。</p></details>
+<details><summary>5. 迴圈是 for (i = 1; i &lt; n; i++) a[i] = a[i-1] + b[i]; 可以直接加 parallel for 嗎？</summary><p>不行。每圈需要上一圈的結果，直接平行會有 race。這個計算叫 prefix sum，要換演算法：各 thread 先算自己那段的部分和，再算出每段的起始偏移，最後各自加上偏移。加 <code>critical</code> 無法修正，因為它只防止同時執行，不保證先後順序。</p></details>
+<details><summary>6. task 版 fib 把 shared(x) 和 shared(y) 都刪掉，結果如何？</summary><p>結果錯誤。<code>x</code>、<code>y</code> 在 task 內變成 firstprivate，計算結果寫進副本後就消失，父 task 相加的是未初始化的值。</p></details>
+
+<h2 id="l4-errata">講義勘誤整理</h2>
+<div class="scroll"><table class="stack"><thead><tr><th>頁</th><th>講義寫法</th><th>修正或補充</th></tr></thead><tbody>
+<tr><td>p3</td><td>最新版是 6.0（2024 年 11 月）</td><td>OpenMP 官網在 2026 年 11 月已列出 6.1</td></tr>
+<tr><td>p5</td><td><code>$include &lt;omp.h&gt;</code></td><td><code>#include &lt;omp.h&gt;</code></td></tr>
+<tr><td>p8–9</td><td>總和從 0 到 \(N\)</td><td>程式只跑到 \(N-1\)，共 \(N\) 段，公式上限應為 \(N-1\)</td></tr>
+<tr><td>p12</td><td>Not Working!</td><td>答案正確，是效能不佳</td></tr>
+<tr><td>p17、19、22</td><td><code>sum</code> 未初始化</td><td>設為 0</td></tr>
+<tr><td>p18</td><td>barrier 後接大括號</td><td>barrier 不管理後面的區塊</td></tr>
+<tr><td>p23、25</td><td><code>j</code>、<code>x</code> 宣告在外</td><td>加 <code>private</code> 或移到迴圈內</td></tr>
+<tr><td>p29</td><td><code>firstprivate(tmp)</code> 累加</td><td>結果隨 thread 數改變</td></tr>
+<tr><td>p44</td><td><code>collapse(2)</code> 用在有相依的迴圈</td><td>有 data race，改用 ordered depend</td></tr>
+<tr><td>p46 標題</td><td>\(\partial^2u/\partial^2x\)</td><td>應為 \(\partial^2u/\partial x^2\)</td></tr>
+<tr><td>p52</td><td><code>{0,2,4,6}</code></td><td>這是一個位置；四個位置要分開寫</td></tr></tbody></table></div>
+</section>

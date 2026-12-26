@@ -1,0 +1,430 @@
+<section class="view" id="mpi" data-title="Lecture 5 網路與 MPI">
+<header class="chap"><h1>Lecture 5：跨出一台機器，網路與 MPI</h1>
+<p class="lead">記憶體不再共用，要資料就得開口。先看訊息走什麼路、花多少時間，再學怎麼用 MPI 送對、送得快。</p></header>
+<p>這份講義和 OpenMP 練習都編號為 Lecture 5。內容上它接在資料切分之後最順，所以放在這裡：Lecture 6 決定了誰拿哪一塊，現在要把交界的資料真的送過去。</p>
+<p>和 OpenMP 最大的差別，是<strong>每個 process 只看得到自己的記憶體</strong>。同名的變數 <code>x</code> 在四個 process 裡是四個不同的 <code>x</code>。好處是不會有 Lecture 4 那種共用變數的 data race。代價是每次交換都要寫明、都要花時間，而且會出現新的錯誤：互相等待的<strong>死結</strong>（deadlock），像兩個人在門口都說「你先請」，結果誰也沒進去。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>OpenMP：伸手就拿得到</b><div class="cc"><i class="c0">T0</i><i class="c1">T1</i><i class="c2">T2</i><i class="c3">T3</i></div><div class="arrow">直接讀寫</div><div class="in hl">共用記憶體：只有一個 x</div>要擔心：兩個人同時改 x。</div>
+<div class="bx"><b>MPI：要請對方寄來</b><div class="cc"><i class="c0">P0<br>x = 5</i><i class="c1">P1<br>x = 8</i><i class="c2">P2<br>x = 1</i><i class="c3">P3<br>x = 7</i></div><div class="arrow">Send 和 Recv 成對出現</div><div class="in">網路</div>要擔心：等不到對方，或花太多時間在寄送。</div></div></figure>
+
+<terms>
+訊息（message） | 一次傳送的一包資料。
+Link | 兩個網路裝置之間的一段線路，像兩個路口之間的一段路。
+Hop | 走過一段 link 算一個 hop。經過三段路就是三個 hop。
+Switch（交換器） | 負責把訊息轉往正確方向的裝置，像十字路口的指揮。
+封包（packet） | 大訊息會被切成很多小塊來送，每一塊叫封包。
+</terms>
+<h2 id="mpi-cost">一則訊息要花多少時間</h2>
+<p class="ctx"><strong>情境。</strong>你要把一百萬個 bytes 的資料寄到另一台機器。可以一次寄一大包，也可以分成十二萬次、每次寄一個數字。資料總量一樣，<strong>時間會差多少？</strong></p>
+<p>先建立尺標。兩個網路裝置之間的一段連線叫 link，訊息從一個裝置走到下一個叫一個 hop。<strong>延遲</strong>（latency）\(L\) 是開口到第一個 byte 抵達的時間，<strong>頻寬</strong>（bandwidth）\(B\) 是之後每秒流過的 bytes。訊息大小 \(m\) bytes 的時間沿用<a href="#pre-cache">先備知識</a>的模型：</p>
+\[ T(m) = L + \frac{m}{B} \]
+<p>實際速度是 \(m/T(m)\)。想知道多大的訊息才算「夠大」，令它等於頻寬的一半：</p>
+\[ \frac{m}{L+m/B}=\frac{B}{2}\ \Rightarrow\ m_{1/2}=L\,B \]
+<p><strong>例。</strong>講義第 7 頁的 InfiniBand NDR 是 400 Gb/s，latency 約 0.6 μs。注意 Gb 是 bit，先除以 8：\(B=50\ \text{GB/s}=50\,000\ \text{B}/\mu\text{s}\)。</p>
+\[ \begin{aligned} m_{1/2} &= 0.6\ \mu\text{s}\times 50\,000\ \text{B}/\mu\text{s} = 30\ \text{KB} \\ T(8\ \text{B}) &= 0.6 + 0.00016 \approx 0.6\ \mu\text{s} \\ T(1\ \text{MB}) &= 0.6 + 20 = 20.6\ \mu\text{s} \end{aligned} \]
+<p>一次一個 <code>double</code>、送 125,000 次，要 75,000 μs；打包成 1 MB 一次送，只要 20.6 μs，差約 3600 倍。所以寫 MPI 的第一條原則是<strong>把小訊息合併</strong>。</p>
+<lanes axis="同樣 4 份資料，寬度是示意" cap="斜線是 latency，每則訊息都要付一次。">
+分四次送 | w:3:L 0:1:1 w:3:L 0:1:2 w:3:L 0:1:3 w:3:L 0:1:4
+合併送 | w:3:L 0:1:1 0:1:2 0:1:3 0:1:4 _:9:
+</lanes>
+<h3>路上有好幾個 hop</h3>
+<p class="ctx"><strong>情境。</strong>訊息要經過三個中繼站才到目的地。每一站要等整包收齊才往下送，還是邊收邊送？<strong>兩種做法差多少時間？</strong></p>
+<p>訊息經過 \(h\) 段 link 時，要看中間裝置怎麼轉送。講義第 14 頁提到的 <strong>store-and-forward</strong>（存完再送）是整則收完才往下一站送，每一站都重付一次傳輸時間。現代交換器多半是 <strong>cut-through</strong>（直接穿過），看到開頭就開始往下送，只多付每站的處理時間 \(t_h\)。後者是補充。</p>
+\[ T_\text{SF} = h\left(t_h+\frac{m}{B}\right), \qquad T_\text{CT} = h\,t_h+\frac{m}{B} \]
+<lanes cap="同一則訊息走 3 段 link。Store-and-forward 是一站接一站，cut-through 幾乎重疊。">
+SF~第~1~段 | 0:4:整則 _:8:
+SF~第~2~段 | _:4: 1:4:整則 _:4:
+SF~第~3~段 | _:8: 2:4:整則
+CT~第~1~段 | 0:4:整則 _:8:
+CT~第~2~段 | _:0.5: 1:4:整則 _:7.5:
+CT~第~3~段 | _:1: 2:4:整則 _:7:
+</lanes>
+<p>模型沒算到<strong>壅塞</strong>（congestion）：好幾則訊息搶同一段 link 時要排隊，實際時間會更長。因此講義強調 <strong>process placement</strong>（process 的擺放位置），把常通訊的 process 放在相近的 node，減少 hop，也減少搶路。</p>
+<h3>在這台機器上量</h3>
+<p>兩個 process 來回傳同一塊資料，總時間除以 2 就是單程時間，這叫 ping-pong 測試：</p>
+<code-block src="mpi/latency.c" title="latency.c：量 L 和 B" mark="19,20,22,23"></code-block>
+<out-block note="Open MPI 4.1.6，mpicc -Wall -O2，mpirun -np 2。兩個 process 在同一台 4 核心虛擬機，走共用記憶體，不是網路。">        1 B        0.39 us     0.003 GB/s
+       64 B        0.58 us     0.110 GB/s
+     4096 B        2.91 us     1.408 GB/s
+   262144 B       33.62 us     7.797 GB/s
+ 16777216 B     1942.85 us     8.635 GB/s</out-block>
+<p>小訊息的時間幾乎不隨大小改變，就是 latency，約 0.4 μs；大訊息趨近固定速度，就是 bandwidth，約 8.6 GB/s。用這兩個數字預測 262144 B 得 30.8 μs，實測 33.6，相近；預測 4096 B 得 0.9 μs，實測 2.9，差很多。中間大小會切換傳送協定，後面的 deadlock 一節會解釋。</p>
+
+<h2 id="mpi-net">網路的硬體</h2>
+<p>講義介紹的幾種互連，差別可以用三個問題整理：latency 多低、要不要麻煩 CPU、是不是開放標準。</p>
+<div class="scroll"><table class="stack"><thead><tr><th>技術</th><th>特色</th><th>代價</th></tr></thead><tbody>
+<tr><td>Ethernet</td><td>便宜、普及，1 到 400 Gbps 以上</td><td>傳統上 latency 較高</td></tr>
+<tr><td>InfiniBand</td><td>latency 低於約 0.6 μs；NDR 400、XDR 800 Gbps；支援 RDMA</td><td>生態系較小，較依賴特定廠商</td></tr>
+<tr><td>Ultra Ethernet</td><td>保留 Ethernet 和 IP，重新設計傳輸層（UET），目標是 AI 與 HPC</td><td>規格 1.0 在 2025 年 6 月才發布</td></tr>
+<tr><td>Silicon photonics</td><td>用光傳資料，頻寬大、每 bit 耗能低</td><td>仍在發展</td></tr>
+<tr><td>Wi-Fi、5G</td><td>不用佈線，適合 edge 與 IoT</td><td>latency 高、較不穩定，不適合 HPC</td></tr></tbody></table></div>
+<h3>RDMA：不用打擾對方的 CPU</h3>
+<p><strong>RDMA</strong>（Remote Direct Memory Access，遠端直接存取記憶體）讓<strong>網路卡直接讀寫另一台機器的記憶體</strong>。沒有它，資料要先複製到作業系統的緩衝區，再由 CPU 複製給程式。好比包裹原本要先送到管理室、再請你下樓拿，RDMA 是直接送進你房間。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>傳統路徑</b><div class="in">程式的記憶體</div><div class="arrow">↓ CPU 複製</div><div class="in">作業系統緩衝區</div><div class="arrow">↓</div><div class="in">網路卡 → 對方網路卡 → 對方緩衝區 → 對方程式</div>兩邊的 CPU 都要停下手邊的計算。</div>
+<div class="bx"><b>RDMA</b><div class="in hl">程式的記憶體</div><div class="arrow">↓ 網路卡直接讀取</div><div class="in">網路卡 → 對方網路卡</div><div class="arrow">↓ 直接寫入</div><div class="in hl">對方程式的記憶體</div>少了複製，CPU 可以繼續算。</div></div></figure>
+<h3>Ultra Ethernet 改了什麼</h3>
+<p>傳統做法讓同一條連線的封包都走同一條路，而且要照順序到，那條路塞住就全部塞住。UET 把封包分散到多條路，允許先後不同地抵達，再由端點處理。講義列的五個特色是連在一起的：走多條路（multipathing）必然造成亂序，所以要容許彈性順序；知道哪一個掉了，才能只重傳那一個（selective retransmission）；再配合壅塞控制和硬體加速。</p>
+<div class="bxs"><div class="bx"><b>單一路徑，封包 2 遺失</b><cells>
+第一次 | 0:1 x:2 0:3 0:4 0:5
+可能重傳 | _:~ 1:2 1:3 1:4 1:5
+</cells>從遺失處全部重來，3、4、5 白送了一次。</div><div class="bx"><b>多路徑加選擇性重傳</b><cells>
+路徑~A | 0:1 0:4
+路徑~B | x:2 0:5 1:2
+路徑~C | 0:3
+</cells>到達順序是亂的，但只補送 2。</div></div>
+<h3>OSI 七層只要知道 UET 在哪</h3>
+<p><strong>OSI 七層</strong>是把網路工作分工的模型，每一層只管一件事。寄信也是這樣：你負責寫內容，郵局負責找路，卡車負責載送。</p>
+<cells cap="由下往上。Ultra Ethernet 保留熟悉的第 2、3 層，重點改動在第 4 層。">
+7~Application | n:HTTP~等應用
+4~Transport | 1:TCP、UDP、UET：可靠傳輸、重傳、壅塞控制
+3~Network | 0:IP：定址與路由
+2~Data~link | 0:Ethernet：相鄰裝置之間的訊框
+1~Physical | n:電線、光纖
+</cells>
+
+<h2 id="mpi-topo">拓撲：節點怎麼連</h2>
+<p class="ctx"><strong>情境。</strong>你要用網路線把 1000 台電腦連起來。每兩台都拉一條線最快，但線多到不可能。<strong>怎麼接，才能線不多、又不用繞太遠？</strong></p>
+<p>最理想是每兩個節點都有專線，但 \(n\) 個節點要 \(n(n-1)/2\) 條，1000 個節點就要 499,500 條。<strong>拓撲</strong>（topology）是節點之間的連接方式，像捷運路網圖，做的事就是在線的數量和 hop 數之間取捨。衡量時看三個數字：<strong>直徑</strong>（diameter，最遠兩點的 hop 數）、<strong>link 數</strong>（成本）、<strong>bisection width</strong>（把節點對半切開時，最少切斷幾條線，代表全體同時通訊的能力，講義未提，屬於補充）。</p>
+<figure class="ix" id="ix-topo"><h3>互動圖：走走看不同的拓撲</h3>
+<div class="btns"><label for="tp-k">拓撲</label><select id="tp-k"><option value="line">Linear array，8 個</option><option value="ring">Ring，16 個</option><option value="mesh" selected>Mesh，4×4</option><option value="torus">Torus，4×4</option><option value="fat">Fat-tree，16 個</option><option value="dragon">Dragonfly，12 個</option></select></div>
+<svg class="fig" id="tp-s" viewBox="0 0 460 255" style="--w:620px" role="group" aria-label="可點選節點的網路"></svg>
+<div class="stat" id="tp-stat"></div>
+<figcaption>依序點兩個節點，橘色是其中一條最短路徑。圓圈是計算節點，灰色方塊是 switch。Hop 以經過的 link 數計算。圖只比較結構，沒有模擬壅塞，也沒有時間。</figcaption></figure>
+<p>從圖上可以看出規律。Ring 只比 linear array 多一條線，最遠距離就減半。Torus 把 mesh 的邊緣接回來，也是同樣的效果。\(n\) 個節點時：</p>
+<div class="scroll"><table class="stack"><thead><tr><th>拓撲</th><th>直徑</th><th>Link 數</th><th>Bisection width</th></tr></thead><tbody>
+<tr><td>Linear array</td><td>\(n-1\)</td><td>\(n-1\)</td><td>\(1\)</td></tr>
+<tr><td>Ring</td><td>\(\lfloor n/2\rfloor\)</td><td>\(n\)</td><td>\(2\)</td></tr>
+<tr><td>2D mesh</td><td>\(2(\sqrt n-1)\)</td><td>\(2\sqrt n(\sqrt n-1)\)</td><td>\(\sqrt n\)</td></tr>
+<tr><td>2D torus</td><td>\(2\lfloor\sqrt n/2\rfloor\)</td><td>\(2n\)</td><td>\(2\sqrt n\)</td></tr></tbody></table></div>
+<p>表中的 mesh 與 torus 假設是正方形，bisection 假設邊長是偶數，torus 的邊長大於 2。推導 mesh 的直徑：從左上角到右下角，橫向走 \(\sqrt n-1\) 步，縱向也走 \(\sqrt n-1\) 步。Torus 每個方向最多繞半圈，所以是 \(\lfloor\sqrt n/2\rfloor\) 的兩倍。</p>
+<p class="ctx"><strong>情境。</strong>同樣是 64 個節點，接成 ring、mesh 或 torus，最倒楣的那一對節點要等多久才收得到訊息？</p>
+<p><strong>例。</strong>64 個節點，每個 hop 0.1 μs，忽略傳輸時間。Ring 最遠 32 hops，3.2 μs；mesh 是 \(2\times7=14\) hops，1.4 μs；torus 是 8 hops，0.8 μs。</p>
+<h3>Static 和 dynamic</h3>
+<p>上面四種是 <strong>static</strong>（direct，固定接線）網路，節點直接連鄰居，訊息由節點自己轉送。<strong>Dynamic</strong>（switched，靠交換器轉接）網路讓專門的 switch 轉送，路徑可以依壅塞或故障改變。</p>
+<div class="bxs"><div class="bx"><b>Fat-tree</b>階層式的樹，越往上總頻寬不縮水，兩點之間有很多條路。容錯好，但 switch 和線材多，貴又耗電。</div>
+<div class="bx"><b>Clos</b>分成輸入、中間、輸出三級。用很多小 switch 組成一個大 switch 的效果，中間級提供多條路。</div>
+<div class="bx"><b>Dragonfly</b>組內密集連接，組與組之間用少量長距離的 global link。直徑小、線少，但 global link 容易塞，路由較複雜。</div></div>
+<p class="ctx"><strong>情境。</strong>機房要讓 1024 台電腦任意兩兩相連。可以買一台超大的 switch，也可以用很多小 switch 拼起來。<strong>哪一種用的零件少？</strong>零件數用交叉點來算，也就是 switch 裡面「輸入線和輸出線可以接通的位置」。</p>
+<p>Fat-tree 和 Clos 關係很近：把 Clos 從中間對折，就是常見的 fat-tree。小 switch 為什麼划算，可以數<strong>交叉點</strong>（crosspoint）。\(N\) 個輸入、\(N\) 個輸出的單一大 switch 要 \(N^2\) 個。三級 Clos 每個輸入 switch 接 \(n\) 條線，共 \(r=N/n\) 個，中間級有 \(m\) 個 switch：</p>
+\[ X = \underbrace{2\,r\,(n\,m)}_{\text{輸入級與輸出級}} + \underbrace{m\,r^2}_{\text{中間級}} \]
+<p>取 \(N=1024\)、\(n=r=32\)。要保證任何時候都接得通，需要 \(m\ge2n-1=63\)：</p>
+\[ X = 2\times32\times32\times63 + 63\times32^2 = 129\,024+64\,512 = 193\,536, \qquad N^2 = 1\,048\,576 \]
+<p>只要約 18%。\(m\ge2n-1\) 的理由是：最壞情況下，同一個輸入 switch 的其他 \(n-1\) 條線和同一個輸出 switch 的其他 \(n-1\) 條線，各占用不同的中間 switch，共 \(2n-2\) 個，還要再留一個給自己。這段推導是補充。\(N\) 很小時不一定划算。</p>
+<div class="scroll"><table class="stack"><thead><tr><th>比較</th><th>Mesh / torus</th><th>Fat-tree / Clos</th><th>Dragonfly</th></tr></thead><tbody>
+<tr><td>專用 switch</td><td>沒有</td><td>有</td><td>有</td></tr>
+<tr><td>典型 hop 數</td><td>多，隨規模增加</td><td>數個</td><td>很少</td></tr>
+<tr><td>Link 與佈線</td><td>少</td><td>多</td><td>中等</td></tr>
+<tr><td>主要難題</td><td>hop 數</td><td>成本與耗電</td><td>路由與壅塞</td></tr>
+<tr><td>適合</td><td>只跟鄰居通訊的 stencil</td><td>各種通訊型態</td><td>非常大的系統</td></tr></tbody></table></div>
+
+<h2 id="mpi-basic">MPI 的基本骨架</h2>
+<p><strong>MPI</strong>（Message Passing Interface，訊息傳遞介面）是一份<strong>規格</strong>，規定函式叫什麼、做什麼。Open MPI 和 MPICH 是照規格寫出來的<strong>函式庫</strong>。它不是新語言，用一般的 C 編譯器就能編譯。最新的規格是 2025 年 6 月的 MPI 5.0。</p>
+<p>啟動方式和 OpenMP 完全不同。<code>mpirun -np 4 ./hello</code> <strong>會啟動同一支程式的四個副本</strong>，從 <code>main</code> 的第一行起就有四份，沒有 fork-join。每份程式用自己的編號決定做什麼。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>MPI_COMM_WORLD，size = 4</b><div class="cc"><i class="c0">rank 0</i><i class="c1">rank 1</i><i class="c2">rank 2</i><i class="c3">rank 3</i></div><div class="cc"><i class="c0">node A</i><i class="c1">node A</i><i class="c2">node B</i><i class="c3">node B</i></div><strong>Communicator</strong> 是一群可以互相通訊的 process，像一個聊天群組。<strong>Rank</strong> 是在群裡的編號，從 0 開始，像座號。</div>
+<div class="bx"><b>四個常混用的詞</b><div class="in"><strong>Task</strong>：要做的一件事</div><div class="in"><strong>Job</strong>：提交給叢集的一次執行</div><div class="in"><strong>Process</strong>：執行中的程式，記憶體獨立</div><div class="in"><strong>Thread</strong>：process 裡的一個工作者，共用記憶體</div></div></div></figure>
+<div class="codes"><code-block src="mpi/hello.c" title="C" mark="5,7,8,10"></code-block><code-block src="mpi/hello.py" title="Python：mpi4py"></code-block></div>
+<out-block note="Open MPI 4.1.6、mpi4py 4.1.2。四行的內容固定，順序每次可能不同，因為四個 process 各自印出。">$ mpicc hello.c -o hello
+$ mpirun -np 4 ./hello
+Hello from rank 2 of 4
+Hello from rank 3 of 4
+Hello from rank 0 of 4
+Hello from rank 1 of 4
+$ mpirun -np 4 python hello.py     （輸出相同，順序不同）</out-block>
+<p>四個步驟是固定的：初始化、問自己是誰、通訊、結束。<code>&amp;size</code> 傳的是位址，讓函式把答案寫進 <code>size</code>，這是<a href="#pre-c">先備知識</a>裡指標的典型用法。mpi4py 在 import 時自動初始化，程式結束時自動收尾。</p>
+<h3>Open MPI 內部的三層</h3>
+<flow cap="程式只接觸最上層。下面兩層處理啟動和作業系統的差異。">
+OMPI :: 實作 MPI 規格的函式
+> 
+ORTE :: 啟動、監控、終止 process
+> 
+OPAL :: 記憶體、計時、affinity 等底層工具
+</flow>
+<p>Open MPI 5.0 起，ORTE 已換成獨立專案 PRRTE（<a href="https://open-mpi.org/software/ompi/major-changes.php">Open MPI 官網</a>）。講義描述的是較早的架構。</p>
+
+<h2 id="mpi-p2p">點對點通訊</h2>
+<p>最基本的動作是一個送、一個收：</p>
+<div class="code"><header><span>參數的意思</span></header><pre tabindex="0"><code><span class="ln">MPI_Send(buf, count, datatype, dest,   tag, comm);
+</span><span class="ln">MPI_Recv(buf, count, datatype, source, tag, comm, &amp;status);
+</span></code></pre></div>
+<p><strong>點對點通訊</strong>（point-to-point）就是一個人寄、一個人收。<strong>buf</strong>（buffer，緩衝區）是放資料的那塊記憶體。前三個說明「資料是什麼」：從哪個位址開始、幾個元素、每個什麼型別。後三個像信封：寄給誰、哪一類信件、在哪個群組。<strong>信封對得上才會配對</strong>，也就是 source、tag、communicator 都要相符。<code>count</code> 是元素個數，不是 bytes；接收端的 <code>count</code> 是最多能收幾個，太小會出錯。</p>
+<h3>Blocking 到底等什麼</h3>
+<p><strong>Blocking</strong>（阻塞式）是呼叫之後要等到某件事完成，程式才往下走，像在櫃檯等辦完才離開。<strong>Non-blocking</strong> 是拿了號碼牌就先走，稍後再回來確認。</p>
+<p><code>MPI_Recv</code> 返回時，資料已經在 <code>buf</code>。<code>MPI_Send</code> 返回只代表<strong>你可以重新使用 <code>buf</code> 了</strong>，不代表對方已經收到。它內部有兩種做法：</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>Eager：小訊息</b><cells>
+P0 | 0:Send 0:返回 0:繼續算
+緩衝區 | n:~ n:暫存 n:暫存
+P1 | n:忙 n:忙 1:Recv
+</cells>先複製到緩衝區就返回，對方晚點再拿。</div><div class="bx"><b>Rendezvous：大訊息</b><cells>
+P0 | 0:Send w:等 w:等 0:傳送
+P1 | n:忙 n:忙 1:Recv 1:傳送
+</cells>大到不適合暫存，所以等對方準備好才開始傳。</div></div><figcaption>分界點叫 eager limit，由 MPI 實作決定。這台機器的共用記憶體傳輸是 4096 bytes，TCP 是 65536 bytes。上限包含 MPI 自己的標頭，所以資料剛好 4096 bytes 時已經超過，實測會卡住。</figcaption></figure>
+<h3>Deadlock：大家都先送</h3>
+<p>講義第 33 頁的 ring 讓每個 process 把資料送給下一個，再從上一個收。大家都先呼叫 <code>MPI_Send</code>。想像四個人圍成一圈，每人雙手捧著箱子要遞給右邊的人，但沒有人空出手來接：</p>
+<div class="codes"><code-block src="mpi/ring.c" title="不安全：大訊息時會卡住" mark="14,15"></code-block>
+<code-block src="mpi/ring_fix.c" title="安全：Sendrecv" mark="14,15"></code-block></div>
+<out-block note="Open MPI 4.1.6，4 個 process。一個 int 是 4 bytes。順序每次可能不同。timeout 是時間到就終止的工具，124 是它的回報碼。">$ mpirun -np 4 ./ring 1000                4000 bytes，小於 4096
+Process 2 received 1 from process 1
+Process 0 received 3 from process 3
+Process 1 received 0 from process 0
+Process 3 received 2 from process 2
+$ timeout 6 mpirun -np 4 ./ring 2000      8000 bytes，大於 4096
+（沒有輸出，6 秒後被終止，exit status 124）
+$ mpirun -np 4 ./ring_fix 1000000         4 MB
+Process 1 received 0 from process 0
+Process 2 received 1 from process 1
+Process 0 received 3 from process 3
+Process 3 received 2 from process 2</out-block>
+<p>程式碼一個字都沒改，只把資料變大就卡死。小訊息能跑，是因為 eager 替你存了起來，<strong>不代表程式正確</strong>。MPI 規格從沒保證 <code>MPI_Send</code> 會暫存。</p>
+<graph w="300" h="190" r="19" cap="四個 process 圍成一圈，每個人都在等下一個人呼叫 Recv，但沒有人會走到 Recv 那一行。">
+0 | 60 40 | 0 | P0
+1 | 240 40 | 1 | P1
+2 | 240 150 | 2 | P2
+3 | 60 150 | 3 | P3
+0-1 x
+1-2 x
+2-3 x
+3-0 x
+text | 150 30 | 等
+text | 262 99 | 等
+text | 150 172 | 等
+text | 38 99 | 等
+</graph>
+<figure class="ix" id="ix-dead"><h3>互動圖：哪些寫法會卡住</h3>
+<div class="ctl"><label for="dl-k">兩個 process 互相交換</label><select id="dl-k"><option value="send">兩邊都先 Send 再 Recv</option><option value="order">P0 先送，P1 先收</option><option value="sendrecv">MPI_Sendrecv</option><option value="isend">Irecv、Isend、Waitall</option></select>
+<label for="dl-n">訊息大小 <output id="dl-no" style="min-width:12em"></output></label><input id="dl-n" type="range" min="0" max="16" value="11"></div>
+<div class="lanes" id="dl-view" style="margin-top:12px"></div><p class="verdict" id="dl-msg" aria-live="polite"></p>
+<figcaption>示意模型，非實測。Eager limit 設為 4096 bytes，與上面實測的環境相同。方塊寬度沒有時間單位。</figcaption></figure>
+<h3>三種安全的寫法</h3>
+<p>第一種是錯開順序，一邊先送、另一邊先收，講義第 34 頁的 ping-pong 就是這樣。第二種是 <code>MPI_Sendrecv</code>，一次交代送和收，順序由 MPI 處理。第三種是 non-blocking：<code>MPI_Isend</code> 和 <code>MPI_Irecv</code> 立刻返回，只留下一張收據（request），之後用 <code>MPI_Wait</code> 確認完成。</p>
+<lanes cap="Non-blocking 讓等待的時間拿來計算，這叫 overlap。能重疊多少要看 MPI 實作與網路卡。">
+Blocking | 0:4:計算 w:3:通訊 0:3:其他計算
+Non-blocking | 0:4:計算 1:3:其他計算 _:3:
+同時進行 | _:4: w:3:通訊 _:3:
+</lanes>
+<code-block src="mpi/isend.c" title="Non-blocking 交換 100 MiB" mark="14,15,17"></code-block>
+<out-block>Rank 0 received 104857600 bytes of 'b'
+Rank 1 received 104857600 bytes of 'a'</out-block>
+<p>在 <code>MPI_Wait</code> 完成之前，不能修改送出的 <code>buf</code>，也不能讀接收的 <code>buf</code>。這是 MPI 版的 data race：程式和 MPI 函式庫同時碰同一塊記憶體。</p>
+<aside class="fix"><h3>講義寫法與修正</h3>
+<p><strong>第 34、35 頁。</strong>第 34 頁的程式已經錯開順序，任何大小都不會 deadlock。第 35 頁說的「大訊息會卡住」，指的是兩邊都先 Send 的寫法，第 33 頁的 ring 才有這個問題。</p>
+<p><strong>第 36 頁。</strong>用 <code>strlen(message_r)</code> 當接收長度，但 <code>message_r</code> 剛配置、還沒有內容，<code>message_s</code> 也沒有結尾的 <code>\0</code>，兩個 <code>strlen</code> 都是未定義行為。把大小縮為 100 MiB 實測，接收長度得到 0，程式以 <code>MPI_ERR_TRUNCATE: message truncated</code> 中止。應該直接用 <code>size</code>。另外 <code>‘a’</code> 是彎引號，不能編譯。</p>
+<p><strong>第 32 頁。</strong>「blocking 要等操作完成才返回」容易誤會成對方已收到。正確的意思是 buffer 可以安全重用。</p>
+<p><strong>第 31 頁。</strong><code>mpirun –np</code> 的橫線是長破折號，直接複製會找不到執行檔，要改成 <code>-np</code>。</p></aside>
+<div class="codes"><code-block src="mpi/ring_fix.py" title="Python：ring 的安全版本" mark="8"></code-block></div>
+<p>mpi4py 有兩套函式。小寫的 <code>send</code>、<code>bcast</code> 可以傳任何 Python 物件，方便但要先序列化（pickle）；大寫的 <code>Send</code>、<code>Bcast</code> 直接傳 NumPy 陣列的記憶體，大量資料時用這一套。</p>
+
+<h2 id="mpi-coll">集體通訊</h2>
+<terms>
+Root | 集體通訊裡負責發送或收集的那個 process，常用 rank 0。
+Broadcast（廣播） | 老師把同一張講義發給每個人。
+Scatter（分散） | 老師把一疊考卷分給大家改，每人拿到不同的幾張。
+Gather（收集） | 大家改完，把考卷交回老師，照座號疊好。
+Reduce（歸約） | 每人報出自己改的份數，老師只記下總和。
+</terms>
+<p>很多通訊是整群一起做的，例如把參數告訴每個人、把部分和加起來。<strong>集體通訊</strong>（collective communication）把這些模式做成函式，內部會挑合適的演算法。</p>
+<figure class="ix" id="ix-coll"><h3>互動圖：呼叫前後，每個人手上有什麼</h3>
+<div class="btns"><label for="cl-k">函式</label><select id="cl-k"><option>Bcast</option><option>Scatter</option><option>Gather</option><option>Allgather</option><option>Reduce</option><option>Allreduce</option><option>Scan</option><option>Alltoall</option></select></div>
+<div class="bxs" id="cl-view"></div><p class="verdict" id="cl-msg" aria-live="polite"></p>
+<figcaption>4 個 process，root 是 P0。顏色代表資料原本的主人或目的地，深色是合併後的結果。</figcaption></figure>
+<code-block src="mpi/collect.py" title="Python：八種一次看完"></code-block>
+<out-block note="mpi4py 4.1.2、Open MPI 4.1.6，mpirun -np 4。先 gather 到 rank 0 再印，所以順序固定。">bcast       P0:A  P1:A  P2:A  P3:A
+scatter     P0:10  P1:20  P2:30  P3:40
+gather      P0:[0, 1, 4, 9]  P1:None  P2:None  P3:None
+allgather   P0:[0, 1, 4, 9]  P1:[0, 1, 4, 9]  P2:[0, 1, 4, 9]  P3:[0, 1, 4, 9]
+reduce      P0:10  P1:None  P2:None  P3:None
+allreduce   P0:10  P1:10  P2:10  P3:10
+scan        P0:1  P1:3  P2:6  P3:10
+alltoall    P0:[0, 10, 20, 30]  P1:[1, 11, 21, 31]  P2:[2, 12, 22, 32]  P3:[3, 13, 23, 33]</out-block>
+<p>記憶的方法是問兩件事：資料往哪個方向走，結果誰拿到。<strong>名字有 <code>All</code> 的，結果每個人都有。</strong></p>
+<div class="scroll"><table class="stack"><thead><tr><th>容易混淆</th><th>差別</th><th>怎麼選</th></tr></thead><tbody>
+<tr><td>Bcast / Scatter</td><td>每人拿到相同的整份；每人拿到不同的一塊</td><td>參數用 Bcast，大陣列分工用 Scatter</td></tr>
+<tr><td>Gather / Reduce</td><td>排在一起，資料量不變；合併成一份</td><td>要完整陣列用 Gather，要總和用 Reduce</td></tr>
+<tr><td>Reduce / Allreduce</td><td>只有 root 有結果；每人都有</td><td>下一步計算大家都要用，才用 Allreduce</td></tr>
+<tr><td>Allgather / Alltoall</td><td>每人送同一塊給所有人；每人送不同塊給不同人</td><td>Alltoall 用於矩陣轉置、FFT</td></tr>
+<tr><td>Scatter / Scatterv</td><td>每塊一樣大；每塊大小可不同</td><td>除不盡時用有 <code>v</code> 的版本</td></tr></tbody></table></div>
+<h3>最常見的錯誤：只有 root 呼叫</h3>
+<p>集體通訊必須由 communicator 裡的<strong>每個</strong> process 呼叫，而且順序相同。不是「root 呼叫 Bcast，其他人呼叫 Recv」。</p>
+<div class="bxs"><div class="bx"><p class="bad">Bcast 放在 if 裡面</p><div class="code"><header><span>錯誤版</span></header><pre tabindex="0"><code><span class="ln">if (rank == 0) {
+</span><span class="ln">    x = 100;
+</span><span class="ln mk">    MPI_Bcast(&amp;x, 1, MPI_INT, 0, comm);
+</span><span class="ln">}
+</span></code></pre></div>實測：程式正常結束，但 rank 1 到 3 的 <code>x</code> 仍是 0。訊息較大時則可能卡住。</div>
+<div class="bx"><p class="good">每個 rank 都執行</p><div class="code"><header><span>正確版</span></header><pre tabindex="0"><code><span class="ln">if (rank == 0) {
+</span><span class="ln">    x = 100;
+</span><span class="ln">}
+</span><span class="ln mk">MPI_Bcast(&amp;x, 1, MPI_INT, 0, comm);
+</span></code></pre></div>同一行程式，root 執行時是送，其他人執行時是收。</div></div>
+
+<h2 id="mpi-tree">Broadcast 為什麼可以很快</h2>
+<p class="ctx"><strong>情境。</strong>班長要把一個消息告訴全班 64 人。自己一個一個打電話，要打 63 通。如果接到電話的人也幫忙打給下一個，<strong>最快幾輪能通知完？</strong></p>
+<p>最直接的做法是 root 一個一個送，叫 linear，要 \(p-1\) 次。但第一個收到的人其實可以幫忙。讓每個有資料的人都去送給一個沒有的人，<strong>每一輪人數加倍</strong>，這是 <strong>binomial tree</strong>（二項樹）。</p>
+<div class="bxs"><div class="bx"><b>Linear：p = 8 要 7 輪</b><cells>
+第~1~輪 | 0:0 1:1 n:2 n:3 n:4 n:5 n:6 n:7
+第~2~輪 | 0:0 0:1 1:2 n:3 n:4 n:5 n:6 n:7
+第~3~輪 | 0:0 0:1 0:2 1:3 n:4 n:5 n:6 n:7
+第~7~輪 | 0:0 0:1 0:2 0:3 0:4 0:5 0:6 1:7
+</cells>只有 P0 在忙。</div><div class="bx"><b>Binomial tree：3 輪</b><cells>
+第~1~輪 | 0:0 1:1 n:2 n:3 n:4 n:5 n:6 n:7
+第~2~輪 | 0:0 0:1 1:2 1:3 n:4 n:5 n:6 n:7
+第~3~輪 | 0:0 0:1 0:2 0:3 1:4 1:5 1:6 1:7
+</cells>橘色是這一輪剛收到的。</div></div>
+<p>\(k\) 輪之後有 \(2^k\) 個 process 有資料，要涵蓋 \(p\) 個，需要 \(2^k\ge p\)，也就是 \(\lceil\log_2p\rceil\) 輪。每輪送一則完整的訊息：</p>
+\[ T_\text{linear}=(p-1)\left(L+\frac mB\right), \qquad T_\text{tree}=\lceil\log_2p\rceil\left(L+\frac mB\right) \]
+<p><strong>例。</strong>\(p=64\)、\(L=1\ \mu\text{s}\)、\(B=12.5\ \text{GB/s}\)、\(m=1\ \text{MB}\)。一則訊息是 \(1+80=81\ \mu\text{s}\)。Linear 要 \(63\times81=5103\ \mu\text{s}\)，tree 要 \(6\times81=486\ \mu\text{s}\)，快 10.5 倍。\(p\) 加倍時，linear 約加倍，tree 只多一輪。</p>
+<p>訊息很大時還有更好的。要把一本 500 頁的書給 50 個人，與其每人影印整本，不如先每人發 10 頁，再互相交換影印。做法是：先把資料切成 \(p\) 塊 scatter 出去，再用 allgather 拼回來。每個人都在送不同的塊，總共約只搬兩份資料的時間，跟 \(p\) 幾乎無關：</p>
+\[ T_\text{SA}\approx(\lceil\log_2p\rceil+p-1)\,L + 2\,\frac{p-1}{p}\cdot\frac mB \]
+<p>同樣的數字是 \(69+157.5\approx226.5\ \mu\text{s}\)。代價是 latency 次數多，所以<strong>小訊息用 tree，大訊息用 scatter + allgather</strong>。這條式子是補充，講義第 41 頁只列出演算法名稱。</p>
+<figure class="ix" id="ix-bcast"><h3>互動圖：一輪一輪看 broadcast</h3>
+<div class="btns"><select id="bc-k" aria-label="演算法"><option value="tree">Binomial tree</option><option value="lin">Linear</option></select><button type="button" id="bc-prev">上一輪</button><button type="button" id="bc-next">下一輪</button></div>
+<div class="ctl"><label for="bc-p">Process 數 \(p\) <output id="bc-po"></output></label><input id="bc-p" type="range" min="2" max="64" value="16"><label for="bc-m">訊息大小 \(m\) <output id="bc-mo"></output></label><input id="bc-m" type="range" min="1" max="8" step="0.1" value="6"></div>
+<div class="crow solo"><div id="bc-view"></div></div><p class="verdict" id="bc-msg" aria-live="polite"></p>
+<div class="bars" id="bc-bars" style="margin-top:14px;padding-right:80px"></div>
+<figcaption>示意模型，非實測。用上面三條公式計算，\(L=1\ \mu\text{s}\)、\(B=12.5\ \text{GB/s}\)，每個 process 一次只送一則，不計壅塞。</figcaption></figure>
+<p>把 \(m\) 從小拉到大，最短的長條會從 tree 換成 scatter + allgather。真正的 MPI 函式庫就是這樣依大小和人數自動切換。</p>
+<aside class="fix"><h3>講義寫法與補充</h3><p>第 41 頁用 <code>--mca coll_tuned_bcast_algorithm x</code> 指定演算法。查 Open MPI 4.1.6 的 <code>ompi_info</code>，這個參數只在 <code>coll_tuned_use_dynamic_rules</code> 為 true 時有效，預設是 false。要一起寫：<code>mpirun --mca coll_tuned_use_dynamic_rules 1 --mca coll_tuned_bcast_algorithm 6 ...</code>。我們只有一台 4 核心機器，\(p\) 太小，無法實測出 tree 的優勢。</p></aside>
+<h3>Scan 也是同樣的技巧</h3>
+<p><strong>前綴和</strong>（prefix sum）是「到目前為止的累計」，例如每天存錢 1、2、3、4 元，累計就是 1、3、6、10 元。它看起來要一個等一個，rank 3 要等 rank 2 的結果。<strong>Recursive doubling</strong>（距離倍增）讓每一輪的距離加倍，只要 \(\log_2p\) 輪。講義第 49 頁的例子，輸入是 1、2、3、4：</p>
+<cells cap="第 1 輪收左邊距離 1 的值，第 2 輪收左邊距離 2 的值。第 2 輪時，P3 手上的 7 是 3+4，再加上 P1 手上的 3 就是全部。">
+輸入 | 0:1 1:2 2:3 3:4
+距離~1 | 0:1 1:1+2=3 2:2+3=5 3:3+4=7
+距離~2 | 0:1 1:3 2:1+5=6 3:3+7=10
+</cells>
+<h3>Barrier</h3>
+<p><code>MPI_Barrier</code> 讓所有 process 到齊才繼續，和 <a href="#l4-sync">OpenMP 的 barrier</a> 相同。它不傳資料，主要用在計時前對齊起跑點。Send/Recv 和 Allreduce 本身就有先後關係，多加 barrier 通常只是變慢。</p>
+
+<h2 id="mpi-pi">用 MPI 算 π</h2>
+<p>同一個例子再改一次。和 OpenMP 版的差別只有三處：<code>n</code> 要用 Bcast 告訴大家，迴圈用 rank 自己分工，最後的 reduction 變成 <code>MPI_Reduce</code>。</p>
+<lanes cap="四個 process 從頭到尾都存在，只在兩個地方通訊。">
+P0 | n:1.5:Bcast 0:5.2:自己的部分和 n:2.3:Reduce 0:1:印
+P1 | n:1.5:Bcast 1:5.2:自己的部分和 n:2.3:Reduce _:1:
+P2 | n:1.5:Bcast 2:5.2:自己的部分和 n:2.3:Reduce _:1:
+P3 | n:1.5:Bcast 3:5.2:自己的部分和 n:2.3:Reduce _:1:
+</lanes>
+<div class="codes"><code-block src="mpi/pi_mpi.c" title="C" mark="11,20"></code-block><code-block src="mpi/pi_mpi.py" title="Python：mpi4py + Numba" mark="15,19"></code-block></div>
+<out-block note="同一台 4 核心虛擬機。Open MPI 4.1.6、mpicc -O2；mpi4py 4.1.2、Numba 0.67.0。C 是單次執行，Python 是三次中最快的一次；p=4 用滿全部核心，三次在 0.15 到 0.28 秒之間跳動。">C       p=1  pi=3.141592653590  T=0.615 s
+        p=2  pi=3.141592653590  T=0.322 s
+        p=4  pi=3.141592653590  T=0.160 s
+Python  p=1  pi=3.141592653590  T=0.590 s
+        p=2  pi=3.141592653590  T=0.313 s
+        p=4  pi=3.141592653590  T=0.153 s</out-block>
+<p>正確性：三種 process 數都得到相同的 12 位小數。效能：四個 process 約快 3.8 倍，因為只交換一個 <code>n</code> 和一個部分和。<code>sum</code> 天生就是各人一份，不會有 race，也不會有 false sharing。</p>
+<p>多個 Python process 各有自己的直譯器和 GIL，所以 mpi4py 即使跑純 Python 也能真正平行。這裡用 Numba 只是讓單一 process 更快。</p>
+<h3>Monte Carlo 版</h3>
+<p>講義第 43 頁用丟飛鏢算 \(\pi\)：在單位正方形裡隨機取點，落在四分之一圓內的比例約為 \(\pi/4\)。誤差正比於 \(1/\sqrt n\)，多準一位小數要一百倍的點，所以比中點法慢很多，但它幾乎不需要通訊。</p>
+<aside class="fix"><h3>講義寫法與修正</h3><p>第 43 頁的 <code>local_tosses = tosses / size</code> 捨去餘數，最後卻除以原本的 <code>tosses</code>，結果會偏低。極端例子：10 次、4 個 process，每人丟 2 次，實際只丟 8 次，估計值最多是 \(4\times8/10=3.2\)。第 45 頁的標準差程式有同樣的問題，漏掉的資料讓平均值也算錯。要把餘數分出去，或除以實際丟的次數。</p></aside>
+
+<h2 id="mpi-apps">把函式組合起來</h2>
+<h3>標準差：為什麼需要 Allreduce</h3>
+<p class="ctx"><strong>情境。</strong>全校成績分散在四台機器上，每台只有一部分學生。你想知道成績<strong>分散得多開</strong>，這就是標準差。問題是每台機器只算得出自己那部分的平均，而標準差要用全校的平均。</p>
+<p>標準差 \(\sigma=\sqrt{\frac1n\sum(x_i-\bar x)^2}\) 要先有平均值 \(\bar x\)，才能算<strong>離差</strong>（每個值和平均值的差）。平均值是<strong>每個人</strong>下一步都要用的，所以第一次用 Allreduce；最後的總和只有 root 要印，用 Reduce 就夠。</p>
+<flow cap="兩次合併，選擇的函式不同，取決於誰還需要結果。">
+各自加總 :: 局部的和
+> Allreduce
+平均值 :: 每個人都有
+> 各自計算
+離差平方和 :: 局部的值
+> Reduce
+標準差 :: 只有 root 有
+</flow>
+<code-block src="mpi/stddev.c" title="stddev.c，資料是 1 到 10" mark="15,18"></code-block>
+<out-block note="4 個和 3 個 process 結果相同，10 都不能整除，餘數有正確分配。">Mean = 5.5000, StdDev = 2.8723</out-block>
+<p>驗算：平均是 \(55/10=5.5\)，離差平方和是 82.5，\(\sqrt{8.25}\approx2.8723\)。</p>
+<h3>向量加法：Scatterv 與 Gatherv</h3>
+<p>講義第 52 頁要求長度能被 process 數整除，否則直接中止。用 <code>Scatterv</code> 可以拿掉這個限制，只要多給兩張表：每人幾個（counts）、從哪裡開始（displacements）。</p>
+<cells cap="10 個元素分給 4 個 process。counts = 3, 3, 2, 2，displacements = 0, 3, 6, 8。">
+A | 0:1 0:2 0:3 1:4 1:5 1:6 2:7 2:8 3:9 3:10
+</cells>
+<div class="codes"><code-block src="mpi/vecadd.c" title="C" mark="13,14,23,24,26"></code-block><code-block src="mpi/vecadd.py" title="Python" mark="6,7,13,14,15"></code-block></div>
+<out-block note="C 的輸出；Python 印出相同的數值。">11 22 33 44 55 66 77 88 99 110 </out-block>
+<p>這是教學用的例子。每個元素只做一次加法，卻要搬三個數，依 <a href="#l6-cost">Lecture 6</a> 的分析，平行版幾乎不可能比較快。</p>
+<h3>矩陣乘法：按列分配</h3>
+<p>\(C=AB\) 的第 \(i\) 列只需要 \(A\) 的第 \(i\) 列和<strong>整個</strong> \(B\)。所以 \(A\) 用 Scatter，\(B\) 用 Bcast，算完用 Gather 收回。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>1. Scatter A</b><cells>
+P0 | 0:A 0:A 0:A 0:A
+P1 | 1:A 1:A 1:A 1:A
+P2 | 2:A 2:A 2:A 2:A
+P3 | 3:A 3:A 3:A 3:A
+</cells>每人 \(n/p\) 列</div><div class="bx"><b>2. Bcast B</b><cells>
+P0 | x:B x:B x:B x:B
+P1 | x:B x:B x:B x:B
+P2 | x:B x:B x:B x:B
+P3 | x:B x:B x:B x:B
+</cells>每人一整份 \(B\)，記憶體重複 \(p\) 次</div><div class="bx"><b>3–4. 計算後 Gather C</b><cells>
+P0 | 0:C 0:C 0:C 0:C
+P1 | 1:C 1:C 1:C 1:C
+P2 | 2:C 2:C 2:C 2:C
+P3 | 3:C 3:C 3:C 3:C
+</cells>各算各的列，再依 rank 收回</div></div></figure>
+<div class="codes"><code-block src="mpi/matmul.c" title="C，附分段計時" mark="22,23,29"></code-block><code-block src="mpi/matmul.py" title="Python" mark="12,13,14,15"></code-block></div>
+<out-block note="n = 1200，Open MPI 4.1.6、mpicc -O2，4 核心虛擬機，單次執行，時間取自 rank 0。correct 只核對右下角那個元素；Python 版 n = 8，與 A @ B 逐格相同。">p=1  total=1.063 s  scatter+bcast=0.0075  compute=1.050  gather=0.0061  correct
+p=2  total=0.618 s  scatter+bcast=0.0151  compute=0.595  gather=0.0079  correct
+p=4  total=0.384 s  scatter+bcast=0.0145  compute=0.239  gather=0.1299  correct</out-block>
+<p>\(p=4\) 的 Gather 花了 0.13 秒，但資料量和 \(p=2\) 相同，搬運不該突然變慢。原因是 rank 0 先算完，在 Gather 裡<strong>等別人</strong>。看到通訊時間變長，先懷疑負載不平衡，不要直接怪網路。</p>
+<p class="ctx"><strong>情境。</strong>老闆想把矩陣放大到 10,000 × 10,000，用 100 個 process 來跑。動手之前先估一下：<strong>時間會花在計算，還是花在搬資料？</strong></p>
+<p>規模再大，通訊會成為主角。計算每人 \(2n^3/p\) flops，Bcast 用 tree 要 \(\lceil\log_2p\rceil\times8n^2/B\) 秒。取 \(n=10\,000\)、\(p=100\)、每個 process 50 GFLOPS、\(B=12.5\ \text{GB/s}\)：</p>
+\[ \begin{aligned} T_\text{calc} &= \frac{2\times10^{12}\ \text{flops}}{100\times50\times10^{9}\ \text{flops/s}} = 0.4\ \text{s} \\ T_\text{bcast} &= 7\times\frac{0.8\ \text{GB}}{12.5\ \text{GB/s}} = 0.448\ \text{s} \end{aligned} \]
+<p>搬 \(B\) 比算還久，而且 100 份 \(B\) 共占 80 GB。所以大規模的實作會把 \(A\) 和 \(B\) 都切成方塊，例如 Cannon 或 SUMMA 演算法，這兩個名稱是補充。</p>
+<h3>Halo exchange：只跟鄰居交換邊界</h3>
+<p>講義這份沒有這個例子，但它是 stencil 最常見的 MPI 寫法，也把 <a href="#l4-collapse">Lecture 4 的 heat equation</a> 和 <a href="#l6-surface">Lecture 6 的邊界通訊</a>接起來，所以補充在這裡。每個 process 在自己的資料兩端多留一格 <strong>ghost cell</strong>（幽靈格），放鄰居的最新邊界值。這一圈多出來的格子叫 <strong>halo</strong>（光環），交換它們就叫 <strong>halo exchange</strong>。就像拼圖時，先把隔壁那塊的邊緣拍照留在手邊，不用每次都去看。</p>
+<cells cap="斜線是 ghost cell，存的是鄰居的副本。每一步先交換邊界，再各自更新內部。">
+P0 | w:固定 0:1 0:2 0:3 0:4 w:5
+P1 | w:4 1:5 1:6 1:7 1:8 w:9
+P2 | w:8 2:9 2:10 2:11 2:12 w:固定
+</cells>
+<code-block src="mpi/halo.py" title="Python：一維 Jacobi 與 halo exchange" mark="15,16,17"></code-block>
+<out-block note="mpirun -np 4，200 步後與序列版逐格相同。">identical to serial: True</out-block>
+<p>最左和最右的 process 少一個鄰居。用 <code>MPI_PROC_NULL</code> 當對象，送收會直接略過，不用寫一堆 <code>if</code>。</p>
+
+<h2 id="mpi-vs">MPI 和 OpenMP 對照</h2>
+<div class="scroll"><table class="stack"><thead><tr><th>比較</th><th>OpenMP</th><th>MPI</th></tr></thead><tbody>
+<tr><td>工作單位</td><td>thread，共用記憶體</td><td>process，記憶體獨立</td></tr>
+<tr><td>範圍</td><td>一台機器之內</td><td>可以跨很多台</td></tr>
+<tr><td>啟動</td><td>執行中 fork-join</td><td><code>mpirun</code> 一開始就全部啟動</td></tr>
+<tr><td>我是誰</td><td><code>omp_get_thread_num()</code></td><td><code>MPI_Comm_rank()</code></td></tr>
+<tr><td>分工</td><td><code>schedule</code> 自動分</td><td>自己用 rank 計算</td></tr>
+<tr><td>加總</td><td><code>reduction(+:sum)</code></td><td><code>MPI_Reduce</code></td></tr>
+<tr><td>典型錯誤</td><td>data race、false sharing</td><td>deadlock、只有 root 呼叫 collective</td></tr>
+<tr><td>改寫難度</td><td>加幾行 directive</td><td>要重新安排資料</td></tr></tbody></table></div>
+<p>兩者常一起用：每個 node 或每個 socket 跑一個 MPI process，裡面再開 OpenMP thread。<a href="#l2-practice">Lecture 2 的練習 5</a> 就是這種工作的 PBS script。</p>
+
+<h2 id="mpi-traps">常見陷阱</h2>
+<p>MPI 的錯誤多半不會有編譯警告，執行時才卡住，或安靜地給出錯的答案。</p>
+<ul>
+<li><strong>小資料測試通過就以為沒有 deadlock。</strong>把資料放大到超過 eager limit 再測，或改用 <code>MPI_Ssend</code>，它一定等對方，能把問題逼出來。</li>
+<li><strong>以為 rank 0 先印。</strong>各 process 的輸出順序不固定。</li>
+<li><strong>Scatter 的 <code>sendcount</code> 填成總數。</strong>它是<strong>每個</strong> process 的數量。</li>
+<li><strong>每個 process 用相同的亂數種子。</strong>大家算出一模一樣的樣本，等於沒有平行。</li>
+<li><strong>Gb 和 GB 混用。</strong>400 Gb/s 是 50 GB/s。</li>
+<li><strong>在非 root 讀 Reduce 的結果。</strong>只有 root 的 <code>recvbuf</code> 有意義。</li>
+</ul>
+
+<h2 id="mpi-practice">練習題</h2>
+<p>這份講義有大量函式與程式，推測的考法是：判斷會不會 deadlock、寫出 collective 之後各 rank 的值、選擇合適的 collective，以及用 \(L+m/B\) 估時間。</p>
+<details><summary>1. 網路 L = 2 µs、頻寬 100 Gb/s。(a) 送 1 MB 要多久？(b) 多大的訊息能達到一半頻寬？(c) 把 1 MB 拆成 1000 則各 1 KB 要多久？</summary>
+\[ \begin{aligned} B &= 100/8 = 12.5\ \text{GB/s} = 12\,500\ \text{B}/\mu\text{s} \\ \text{(a)}\ T &= 2+\tfrac{10^6}{12\,500} = 82\ \mu\text{s} \\ \text{(b)}\ m_{1/2} &= 2\times12\,500 = 25\ \text{KB} \\ \text{(c)}\ T &= 1000\times(2+0.08) = 2080\ \mu\text{s} \end{aligned} \]
+<p>拆開後慢約 25 倍，幾乎都花在 latency。假設訊息一則接一則依序送。</p></details>
+<details><summary>2. 256 個節點接成 ring、2D mesh、2D torus，各要幾條 link？直徑多少？</summary><p>\(\sqrt{256}=16\)。Ring：256 條，直徑 128。Mesh：\(2\times16\times15=480\) 條，直徑 30。Torus：\(2\times256=512\) 條，直徑 16。Torus 只比 mesh 多 32 條線，直徑就幾乎減半。</p></details>
+<details><summary>3. 兩個 process 都執行：MPI_Recv(…, 1-rank, …); MPI_Send(…, 1-rank, …);。訊息很小，會 deadlock 嗎？</summary><p>一定會，跟大小無關。Eager 只幫得了先 Send 的情況；兩邊都先 Recv，沒有任何人送出資料，永遠等下去。改成一邊先送、用 <code>MPI_Sendrecv</code>，或把 Recv 換成 <code>MPI_Irecv</code>。</p></details>
+<details><summary>4. 4 個 process，每個 rank 的 x = 2^rank。分別執行 Reduce(SUM, root=2)、Allreduce(MAX)、Scan(SUM)、Allgather，各 rank 得到什麼？</summary>
+<div class="scroll"><table><thead><tr><th>操作</th><th>P0</th><th>P1</th><th>P2</th><th>P3</th></tr></thead><tbody><tr><td>x</td><td>1</td><td>2</td><td>4</td><td>8</td></tr><tr><td>Reduce</td><td>未定義</td><td>未定義</td><td>15</td><td>未定義</td></tr><tr><td>Allreduce MAX</td><td>8</td><td>8</td><td>8</td><td>8</td></tr><tr><td>Scan</td><td>1</td><td>3</td><td>7</td><td>15</td></tr><tr><td>Allgather</td><td>1,2,4,8</td><td>1,2,4,8</td><td>1,2,4,8</td><td>1,2,4,8</td></tr></tbody></table></div></details>
+<details><summary>5. 修正講義第 43 頁的 Monte Carlo π：任何 tosses 和 process 數都要正確，每個 rank 的亂數要不同。</summary>
+<div class="codes"><code-block src="mpi/mc_pi.c" title="C" mark="11,12"></code-block><code-block src="mpi/mc_pi.py" title="Python" mark="6,7"></code-block></div>
+<out-block note="mpirun -np 4。種子固定，所以同樣的 process 數會重現相同結果；改變 process 數，結果會略有不同。">C       n=100000000  pi ~ 3.141446
+Python  n=10000000  pi ~ 3.141717</out-block>
+<p><code>rand_r</code> 的品質普通，不同種子之間也不保證獨立。Python 版的 <code>default_rng([12345, rank])</code> 會為每個 rank 產生獨立性良好的串流，是比較好的作法。</p></details>
+<details><summary>6. p = 1024，broadcast 一個 8-byte 的參數。Linear 和 binomial tree 各要幾則連續的訊息？若 L = 1 µs，各要多久？</summary><p>Linear 是 1023 則，約 1023 μs。Tree 是 \(\log_2 1024=10\) 輪，約 10 μs。訊息很小，傳輸時間可以忽略，差距就是輪數的比值，約 102 倍。</p></details>
+<details><summary>7. 下列情況選哪個函式？(a) 每個 process 讀完各自的檔案，要全體知道最大的檔案大小 (b) 主行程讀了設定檔 (c) 每列不等長的資料要分給大家 (d) 分散儲存的矩陣要轉置</summary><p>(a) <code>MPI_Allreduce</code> 搭配 <code>MPI_MAX</code>。(b) <code>MPI_Bcast</code>。(c) <code>MPI_Scatterv</code>。(d) <code>MPI_Alltoall</code>，之後各自再整理本地的排列。</p></details>
+
+<h2 id="mpi-errata">講義勘誤整理</h2>
+<div class="scroll"><table class="stack"><thead><tr><th>頁</th><th>講義寫法</th><th>修正或補充</th></tr></thead><tbody>
+<tr><td>p26–27</td><td>執行環境是 ORTE</td><td>Open MPI 5.0 起改用 PRRTE</td></tr>
+<tr><td>p31</td><td><code>mpirun –np</code>（長破折號）</td><td><code>mpirun -np</code></td></tr>
+<tr><td>p32</td><td>Blocking 要等操作完成</td><td><code>MPI_Send</code> 返回只表示 buffer 可重用</td></tr>
+<tr><td>p33</td><td>每個 rank 都先 Send</td><td>只在小訊息時能跑，應改用 <code>MPI_Sendrecv</code></td></tr>
+<tr><td>p34–35</td><td>用 ping-pong 說明 deadlock</td><td>該程式順序已錯開，不會 deadlock</td></tr>
+<tr><td>p36</td><td>長度用 <code>strlen</code>，字元用 <code>‘a’</code></td><td>用 <code>size</code> 與 <code>'a'</code>；實測原寫法得到 MPI_ERR_TRUNCATE</td></tr>
+<tr><td>p41</td><td>只設 <code>coll_tuned_bcast_algorithm</code></td><td>要同時啟用 <code>coll_tuned_use_dynamic_rules</code></td></tr>
+<tr><td>p43、p45</td><td><code>tosses / size</code>、<code>N / size</code></td><td>除不盡時漏掉餘數，結果有偏差</td></tr>
+<tr><td>p50–51</td><td><code>senttype</code>；Gather 寫了兩次 <code>recvbuf</code></td><td><code>sendtype</code>；第二個應為 <code>recvcount</code></td></tr>
+<tr><td>p59</td><td><code>rows = N / size</code> 沒有檢查</td><td>\(N\) 除不盡時會漏算最後幾列</td></tr></tbody></table></div>
+<p>MPI 讓程式跨出一台機器。接下來的 CUDA 走另一個方向：在一張 GPU 裡放進上萬個 thread。</p>
+</section>

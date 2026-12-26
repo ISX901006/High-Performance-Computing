@@ -1,0 +1,183 @@
+<section class="view" id="l3" data-title="Lecture 3 共用記憶體">
+<header class="chap"><h1>Lecture 3：核心共用記憶體時，硬體在忙什麼</h1>
+<p class="lead">程式裡只有一個 x，硬體裡卻可能同時有四份。這一講看硬體怎麼讓四份保持一致，以及你要為此付出多少時間。</p></header>
+
+<p>Lecture 1 的 \(\pi\) 程式用四個核心快了將近四倍，因為每個核心只碰自己的變數。一旦多個核心反覆讀寫相近的資料，事情就變了。每個核心都有自己的 cache，某個核心改了 <code>x</code>，其他核心手上的副本就過期了。硬體會自動處理，程式不會讀到永遠過期的值，但處理需要時間。看懂這個過程，才能解釋 Lecture 4 裡一個奇怪的現象：四個 thread 各寫各的變數，答案正確，卻一點也不快。</p>
+
+<terms>
+Cache（快取） | 放在核心旁邊、小而快的記憶體，存最近用過的資料。像書桌，比書架小，但伸手就拿得到。
+Cache line（快取線） | Cache 搬資料的最小單位，常見是 64 bytes。要一個數字，會連隔壁幾個一起搬來。
+副本（copy） | 同一筆資料同時存在好幾個核心的 cache 裡，每一份都叫副本。
+作廢（invalidate） | 通知別人「你手上那份舊了，別再用」。
+</terms>
+<h2 id="l3-cache">Cache 的階層</h2>
+<p>越靠近核心的記憶體越快，也越小。核心要一個值時，先問 L1，沒有就問 L2，再問 L3，最後才去主記憶體。找到叫<strong>命中</strong>（hit），沒找到叫<strong>未命中</strong>（miss）。好比找一本書：先看桌上，再看書架，最後才去圖書館。</p>
+<figure class="fx"><div class="bx"><b>一顆 4 核心 CPU</b>
+<div class="cc"><i class="c0">Core 0</i><i class="c1">Core 1</i><i class="c2">Core 2</i><i class="c3">Core 3</i></div>
+<div class="cc"><i class="c0">L1d + L1i</i><i class="c1">L1d + L1i</i><i class="c2">L1d + L1i</i><i class="c3">L1d + L1i</i></div>
+<div class="cc"><i class="c0">L2</i><i class="c1">L2</i><i class="c2">L2</i><i class="c3">L2</i></div>
+<div class="in hl">L3 cache，多個核心共用</div><div class="in">主記憶體 DRAM</div></div>
+<figcaption>有顏色的 L1、L2 是各核心私有的（private）。問題就出在這裡：同一筆資料可以同時存在四個私有 cache。L1d 放資料，L1i 放指令。</figcaption></figure>
+<p class="ctx"><strong>情境。</strong>你的程式有 98% 的資料在 cache 裡找得到，聽起來已經很好。但找不到的那 2% 每次要等 100 ns。<strong>平均下來，拿一次資料到底要多久？</strong>命中率掉一點點，影響大不大？</p>
+<p><strong>平均存取時間</strong>（average memory access time, AMAT）可以把命中率換成時間。令 \(t_\text{hit}\) 是命中時間，\(m\) 是 miss 比例，\(t_\text{miss}\) 是 miss 額外要付的時間：</p>
+\[ \text{AMAT} = t_\text{hit} + m\,t_\text{miss} \]
+<p>用 \(t_\text{hit}=1\) ns、\(t_\text{miss}=100\) ns：\(m=2\%\) 時是 \(1+2=3\) ns，\(m=10\%\) 時是 \(1+10=11\) ns。<strong>命中率只從 98% 降到 90%，平均時間卻變成 3.7 倍。</strong>公式假設 miss 逐一處理；現代 CPU 會同時處理多個 miss，還會預先抓資料，實際損失通常比較小。</p>
+
+<h2 id="l3-numa">UMA 和 NUMA：記憶體有沒有遠近</h2>
+<p>核心都連到同一組記憶體，不管讀哪個位址都差不多快，叫 <strong>UMA</strong>（Uniform Memory Access，存取時間一致）。它好寫程式，但所有核心擠同一條路，核心多了，頻寬就不夠分。解法是給每顆 CPU 配自己的記憶體，再用互連線連起來。每顆 CPU 讀自己旁邊的很快，讀別人旁邊的比較慢，這叫 <strong>NUMA</strong>（Non-Uniform Memory Access，存取時間不一致）。</p>
+<p>用辦公室來想。UMA 是全公司共用一台影印機，走過去都一樣遠，但人多就要排隊。NUMA 是每層樓各有一台，用自己樓層的很快，也可以去別層樓用，只是要多爬樓梯。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>UMA</b><div class="cc"><i class="c0">Core 0</i><i class="c1">Core 1</i><i class="c2">Core 2</i><i class="c3">Core 3</i></div><div class="arrow">同一條通道，距離相同</div><div class="in">記憶體</div></div>
+<div class="bx"><b>NUMA</b><div class="cc"><div class="in c0">Socket 0<br>Core 0、1</div><div class="arrow">互連線<br>較慢</div><div class="in c1">Socket 1<br>Core 2、3</div></div><div class="cc"><div class="in c0">記憶體 0</div><span></span><div class="in c1">記憶體 1</div></div></div></div>
+<figcaption>Core 0 讀記憶體 0 是 local access，讀記憶體 1 是 remote access，要多走一段互連線。程式完全不用改就能讀到，只是比較慢。</figcaption></figure>
+<p>注意 <strong>NUMA 仍然是共用記憶體</strong>。任何核心都能用一般的讀寫存取任何位址，這和 cluster 的分散式記憶體不同，後者必須傳訊息。</p>
+
+<h3>First touch：資料放在誰旁邊</h3>
+<p>在 Linux 上，<code>malloc</code> 只是保留位址，第一次寫入時才真正配置記憶體，而且預設放在<strong>執行那次寫入的核心</strong>旁邊，這叫 <strong>first touch</strong>（誰先碰，就放誰旁邊）。追蹤一個常見的錯誤：主 thread 自己用迴圈把整個陣列設為 0，全部資料就落在 socket 0。接著平行計算時，socket 1 的 threads 每次都要遠端讀取。</p>
+<cells cap="同一個陣列的四段資料放在哪裡（顏色是所在的記憶體 node）。平行初始化時，每個 thread 會把自己之後要用的那段放在自己旁邊。">
+計算的核心 | 0:S0 0:S0 1:S1 1:S1
+序列初始化 | 0:mem0 0:mem0 0:mem0 0:mem0
+平行初始化 | 0:mem0 0:mem0 1:mem1 1:mem1
+</cells>
+<p class="ctx"><strong>情境。</strong>兩顆 CPU 一起掃過一個 80 GB 的大陣列。資料全放在其中一顆旁邊，和平均放在兩邊，<strong>時間會差多少？</strong></p>
+<p>假設每個 socket 的記憶體頻寬是 200 GB/s，兩個 socket 要掃過 80 GB。資料全在 socket 0 時，只有一邊的頻寬可用，至少 \(80/200=0.4\) 秒。平均放在兩邊時，總頻寬 400 GB/s，只要 0.2 秒。結果完全相同，差的是效能。</p>
+<code-block src="first_touch.c" title="平行初始化"></code-block>
+<out-block note="已編譯執行，確認結果正確。但測試機只有一個 NUMA node（node0），無法觀察到速度差異。">sum = 50000000</out-block>
+<p>要觀察自己的機器，用 <code>lscpu</code> 看有幾個 NUMA node，<code>numactl --hardware</code> 看各 node 的記憶體與距離，<code>lstopo</code> 畫出拓樸。要利用它，除了 first touch，還要固定 thread 的位置，否則 thread 被搬到另一個 socket，資料就變成遠端的。這部分在 <a href="#l4-affinity">Lecture 4 的 thread affinity</a>。</p>
+<aside class="fix"><h3>講義寫法與補充</h3><p>L3 第 9 頁用 Apple M 系列的 CPU、GPU 共用記憶體說明 UMA。那叫 <strong>unified</strong> memory architecture，和 <strong>uniform</strong> memory access 縮寫相同、意思不同：前者是說 CPU 和 GPU 用同一塊記憶體，不必來回複製；後者是說各核心存取的延遲相同。</p><p>另外，單一 socket 也可能是 NUMA。有些伺服器 CPU 可以把一個 socket 設定成多個 NUMA node，所以要實際查，不要只看有幾顆 CPU。</p></aside>
+
+<h2 id="l3-coherence">Cache coherence：過期的副本怎麼辦</h2>
+<p>想像四個人各自抄了一份同樣的班表。有人改了自己那份，卻沒通知其他人，大家就會照著不同的班表上班。Cache 也會發生同樣的事。先看沒有它會怎樣。<code>x = 10</code>，兩個核心都讀過，各自的 cache 都有一份。Core 0 寫入 20：</p>
+<div class="scroll"><table class="stack"><thead><tr><th>步驟</th><th>Cache 0</th><th>Cache 1</th><th>主記憶體</th><th>發生什麼事</th></tr></thead><tbody>
+<tr><td>1. 兩邊都讀 x</td><td>10 {{S}}</td><td>10 {{S}}</td><td>10</td><td>兩份副本都正確</td></tr>
+<tr><td>2. Core 0 要寫 20</td><td>10 {{S}}</td><td>10 {{I}}</td><td>10</td><td>先通知其他 cache 作廢</td></tr>
+<tr><td>3. Core 0 寫入</td><td>20 {{M}}</td><td>10 {{I}}</td><td>10（過期）</td><td>只有 Cache 0 是最新的</td></tr>
+<tr><td>4. Core 1 讀 x</td><td>20 {{O}}</td><td>20 {{S}}</td><td>10（過期）</td><td>未命中，由 Cache 0 提供 20</td></tr></tbody></table></div>
+<p>第 2 步是關鍵。如果沒有作廢通知，Core 1 在第 4 步會命中自己那份 10，而且可能永遠讀到 10。<strong>快取一致性</strong>（cache coherence）保證的就是：對<strong>同一個位址</strong>，所有核心看到的寫入順序相同，不會一直停在舊值。</p>
+<p>正確性和效能要分開看。<strong>正確性由硬體自動保證，你不用寫任何程式。效能則由你負責</strong>，因為第 4 步的那次 miss 要跨核心拿資料，比命中 L1 慢數十倍。兩個核心輪流寫同一條 cache line，每次寫入都會經歷一次作廢和搬運，這叫 cache line 在核心之間來回彈跳。</p>
+<p>還有一個容易忽略的細節：狀態是跟著<strong>整條 cache line</strong> 的，不是單一變數。作廢 <code>x</code>，等於作廢同一條 line 上的所有變數。</p>
+
+<h3>怎麼通知：snooping 和 directory</h3>
+<p>作廢通知要送給誰？<strong>Snooping</strong>（監聽）的做法是廣播，像用大樓廣播找人，大家都聽，自己判斷有沒有那條 line。<strong>Directory</strong>（目錄）的做法是查名冊，像查登記簿再打電話，記錄每條 line 有誰拿著，只通知那幾個。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>Snooping：廣播</b><svg class="fig" viewBox="0 0 280 150"><g stroke="var(--t1)" stroke-width="2"><path d="M40 45V75M40 75H240M105 75V100M172 75V100M240 75V100" fill="none"/></g><g fill="var(--bg)" stroke="var(--ink)" stroke-width="1.5"><rect x="10" y="12" width="60" height="32" rx="5"/><rect x="75" y="100" width="60" height="32" rx="5"/><rect x="142" y="100" width="60" height="32" rx="5"/><rect x="210" y="100" width="60" height="32" rx="5"/></g><g text-anchor="middle"><text x="40" y="33">C0 寫</text><text x="105" y="121">C1 有</text><text x="172" y="121">C2 無</text><text x="240" y="121">C3 無</text></g></svg>三個核心都被打擾，只有 C1 真的有副本。</div>
+<div class="bx"><b>Directory：查名冊</b><svg class="fig" viewBox="0 0 280 150"><g stroke="var(--t0)" stroke-width="2" fill="none"><path d="M70 28H130M160 45L115 100"/></g><g fill="var(--bg)" stroke="var(--ink)" stroke-width="1.5"><rect x="10" y="12" width="60" height="32" rx="5"/><rect x="75" y="100" width="60" height="32" rx="5"/><rect x="142" y="100" width="60" height="32" rx="5"/><rect x="210" y="100" width="60" height="32" rx="5"/></g><rect x="130" y="12" width="140" height="32" rx="5" fill="var(--tint)" stroke="var(--t0)" stroke-width="1.5"/><g text-anchor="middle"><text x="40" y="33">C0 寫</text><text x="200" y="33">名冊：C0、C1</text><text x="105" y="121">C1 有</text><text x="172" y="121">C2 無</text><text x="240" y="121">C3 無</text></g></svg>只通知 C1，C2 和 C3 不受影響。</div></div></figure>
+<p class="ctx"><strong>情境。</strong>核心從 4 個變成 64 個，廣播還撐得住嗎？數一數每次寫入要打擾幾個核心。</p>
+<p>用數字比較。64 個核心，某條 line 有 2 個核心持有，其中一個要寫。Snooping 要讓另外 63 個核心檢查；directory 是 1 次查詢加 1 次作廢。核心少時，廣播簡單又快，多查一次名冊反而慢；核心多時，廣播流量會塞滿互連線。代價是 directory 要花空間存名冊，而且多一段轉手的延遲。名冊由專門的硬體維護，不在各個核心的 cache 裡。</p>
+
+<h2 id="l3-moesi">MESI 和 MOESI</h2>
+<p>MESI 和 MOESI 是兩套<strong>協定</strong>（protocol），也就是各個 cache 事先約好的規則。名稱就是狀態的字首：<strong>M</strong>odified、<strong>O</strong>wned、<strong>E</strong>xclusive、<strong>S</strong>hared、<strong>I</strong>nvalid。用一份文件的副本來想：M 是「只有我有，而且我改過」，E 是「只有我有，還沒改」，S 是「好幾個人都有」，O 是「好幾個人都有，但我改過，由我負責歸檔」，I 是「我這份作廢了」。</p>
+<p>硬體替每條 cache line 記一個狀態，用來回答三個問題：我這份有效嗎？別人可能也有嗎？和主記憶體一樣嗎？</p>
+<div class="scroll"><table class="stack"><thead><tr><th>狀態</th><th>有效</th><th>別人可能也有</th><th>主記憶體是最新的</th><th>自己要寫時</th></tr></thead><tbody>
+<tr><td>{{M}} Modified</td><td>是</td><td>否</td><td>否，只有我有新值</td><td>直接寫</td></tr>
+<tr><td>{{O}} Owned</td><td>是</td><td>是</td><td>否，我負責提供與寫回</td><td>先作廢別人</td></tr>
+<tr><td>{{E}} Exclusive</td><td>是</td><td>否</td><td>是</td><td>直接寫，變 {{M}}，不用通知</td></tr>
+<tr><td>{{S}} Shared</td><td>是</td><td>是</td><td>不一定；有人是 {{O}} 時已過期</td><td>先作廢別人</td></tr>
+<tr><td>{{I}} Invalid</td><td>否</td><td></td><td></td><td>先取得資料並作廢別人</td></tr></tbody></table></div>
+<p>{{E}} 的存在是為了省通知。大多數資料只有一個核心在用，讀完再寫時，因為確定沒有別人，就能安靜地變成 {{M}}。</p>
+<p>{{O}} 是 MOESI 比 MESI 多的一格，用來省<strong>寫回</strong>（write back，把改過的值存回主記憶體）。{{M}} 狀態的資料被別人讀取時，MESI 要讓兩份都變成 {{S}}，而 MESI 的 {{S}} 代表和主記憶體一致，所以必須把新值寫回主記憶體。MOESI 則讓原本的 {{M}} 變成 {{O}}：直接把資料給對方，主記憶體先不更新，由 {{O}} 記得之後要寫回。講義提到 AMD 用 MOESI，Intel 用 MESI 或加上 {{S}} 的代表（Forward）的 MESIF。</p>
+<figure class="fx"><svg class="fig" style="--w:560px" viewBox="0 0 460 300" role="img" aria-label="MOESI 主要狀態轉換圖"><defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="var(--gray)"/></marker></defs>
+<g fill="none" stroke="var(--gray)" stroke-width="1.7" marker-end="url(#ah)"><path d="M88 52H198"/><path d="M252 52H362"/><path d="M225 80L225 208"/><path d="M75 75L200 215"/><path d="M390 80V208"/><path d="M372 212V80"/><path d="M248 222L368 72"/></g>
+<g><circle cx="60" cy="52" r="27" fill="var(--soft)" stroke="var(--gray)"/><circle cx="225" cy="52" r="27" fill="var(--t0)"/><circle cx="390" cy="52" r="27" fill="var(--t1)"/><circle cx="225" cy="236" r="27" fill="var(--t2)"/><circle cx="390" cy="236" r="27" fill="var(--t3)"/></g>
+<g text-anchor="middle" font-weight="700" style="font-size:18px"><text x="60" y="58">I</text><text x="225" y="58" style="fill:#fff;stroke:none">E</text><text x="390" y="58" style="fill:#fff;stroke:none">M</text><text x="225" y="242" style="fill:#fff;stroke:none">S</text><text x="390" y="242" style="fill:#fff;stroke:none">O</text></g>
+<g text-anchor="middle"><text x="143" y="42">自己讀，沒人有</text><text x="307" y="42">自己寫</text><text x="218" y="140" text-anchor="end">別人讀</text><text x="100" y="165">自己讀，有人有</text><text x="398" y="128" text-anchor="start">別人讀</text><text x="366" y="190" text-anchor="end">自己寫</text><text x="300" y="118" text-anchor="end">自己寫</text></g><text x="230" y="288" text-anchor="middle">任何狀態：別人寫，就變 I。I 自己寫，直接變 M。</text></svg>
+<figcaption>MOESI 的主要轉換。講義的圖取自 AMD 手冊，箭頭較多；記住「誰讀、誰寫」就能推出全部。</figcaption></figure>
+
+<figure class="ix" id="ix-moesi"><h3>互動圖：讓四個核心讀寫同一個 x</h3>
+<div class="btns"><label for="mo-p">協定</label><select id="mo-p"><option>MOESI</option><option>MESI</option></select><button type="button" id="mo-demo">播放下一個示範步驟</button><button type="button" id="mo-reset">重設</button></div>
+<div id="mo-view" class="cores"></div>
+<div id="mo-mem" class="in memline"></div>
+<p class="verdict" id="mo-msg" aria-live="polite"></p>
+<div class="scroll" id="mo-log"></div>
+<figcaption>示意模型，非實測。只追蹤一條 cache line，每個操作完成後才進行下一個，不計時間；真實 CPU 的細節會依型號不同。每次寫入讓 x 加 1。「逐出」表示 cache 空間不足，這條 line 被趕出去。</figcaption></figure>
+<p>建議試一次：Core 0 讀、Core 0 寫、Core 1 讀、Core 2 讀、Core 1 寫。先預測每一步的狀態，再按。切到 MESI 重做，比較主記憶體在哪一步被更新。</p>
+
+<h2 id="l3-three">Coherence、consistency、synchronization</h2>
+<p>三個詞都跟「看到正確的值」有關，但管的範圍不同，考試很容易混淆。</p>
+<div class="bxs"><div class="bx"><b>Coherence</b>同一個位址，大家看到的寫入順序一致。<div class="in">x：10，然後 20，沒有人先看到 20 再看到 10</div>由硬體保證。</div>
+<div class="bx"><b>Consistency</b>不同位址之間，寫入可以用什麼順序被別人看到。<div class="in">先寫 data 再寫 flag，別人會不會先看到 flag？</div>由硬體與語言的記憶體模型規定。</div>
+<div class="bx"><b>Synchronization</b>程式自己規定誰先誰後。<div class="in">critical、atomic、barrier</div>由寫程式的人負責。</div></div>
+<p><strong>Coherence 沒辦法防止 race condition</strong>（競爭情況：結果取決於誰先誰後的錯誤）。兩個 thread 都執行 <code>x = x + 1</code>，實際上是讀、加、寫三步。兩邊可能都先讀到 10，各自算出 11，再先後寫入 11。每一步的 coherence 都完全正確，更新還是遺失了一次。<strong>Coherence 保證你讀到的是最新值，不保證你算完之前沒有別人插隊。</strong></p>
+<lanes cap="兩個 thread 都對 x 加 1，起點是 10。結果應該是 12，實際是 11。">
+T0 | 0:2:讀~10 0:2:算~11 _:1: 0:2:寫~11
+T1 | _:1: 1:2:讀~10 1:2:算~11 _:2: 1:2:寫~11
+</lanes>
+<p>Consistency 的例子是「資料準備好了」的旗標。Thread 0 先寫 <code>data = 42</code>，再寫 <code>ready = 1</code>；thread 1 等到 <code>ready</code> 是 1 才讀 <code>data</code>。直覺上沒問題，但編譯器和 CPU 都可能調整不同位址的讀寫順序，thread 1 有可能看到 <code>ready = 1</code> 而 <code>data</code> 還是舊的。解法是使用同步構件，OpenMP 的 barrier、critical 和鎖都會順便保證順序。</p>
+
+<h2 id="l3-false">False sharing：沒有共用，卻互相拖累</h2>
+<p>兩個人合用一張很窄的書桌，各寫各的作業，誰也沒動到對方的本子，但手肘一直互相撞，兩個人都寫不快。這就是 <strong>false sharing</strong>（假共用）：沒有共用資料，卻共用了同一條 cache line。</p>
+<p>狀態跟著整條 line，於是產生一個副作用。Thread 0 只寫 <code>x</code>，thread 1 只寫 <code>y</code>，邏輯上毫無關係。但如果 <code>x</code> 和 <code>y</code> 剛好在同一條 64-byte line 上，thread 0 每次寫 <code>x</code>，都會作廢 thread 1 手上的整條 line。</p>
+<div class="scroll"><table class="stack"><thead><tr><th>步驟</th><th>Core 0</th><th>Core 1</th><th>代價</th></tr></thead><tbody>
+<tr><td>T0 寫 x</td><td>{{M}}</td><td>{{I}}</td><td>取得 line</td></tr>
+<tr><td>T1 寫 y</td><td>{{I}}</td><td>{{M}}</td><td>作廢 Core 0，搬運整條 line</td></tr>
+<tr><td>T0 寫 x</td><td>{{M}}</td><td>{{I}}</td><td>作廢 Core 1，再搬一次</td></tr>
+<tr><td>T1 寫 y</td><td>{{I}}</td><td>{{M}}</td><td>一直重複</td></tr></tbody></table></div>
+<p><strong>結果正確，因為兩個變數從頭到尾沒有混在一起。受害的只有速度。</strong>這就是它和 race condition 最重要的區別：</p>
+<div class="bxs"><div class="bx"><b>Race condition</b><cells>
+記憶體 | x:x
+誰在寫 | 0:T0 1:T1
+</cells>同一個變數。結果可能錯。要用同步或 reduction 修正。</div><div class="bx"><b>False sharing</b><cells>
+記憶體 | 0:x 1:y n:… n:…
+誰在寫 | 0:T0 1:T1
+</cells>不同變數、同一條 line。結果正確但慢。要拉開距離或改用區域變數。</div></div>
+
+<p>解法是 <strong>padding</strong>（填充）：在兩個變數之間塞進不用的空間，把它們推到不同的 cache line，像在兩人中間加一張空桌子。</p>
+<figure class="ix" id="ix-false"><h3>互動圖：padding 多大才夠</h3>
+<div class="ctl"><label for="fs-p">每個變數後的 padding <output id="fs-po"></output></label><input type="range" id="fs-p" min="0" max="72" step="8" value="0">
+<label for="fs-o">陣列起點離 line 邊界 <output id="fs-oo"></output></label><input type="range" id="fs-o" min="0" max="56" step="8" value="0"></div>
+<div id="fs-view"></div><p class="verdict" id="fs-msg" aria-live="polite"></p>
+<figcaption>示意模型。四個 thread 各寫一個 8-byte 的 double，一條 cache line 是 64 bytes，每格 8 bytes。斜線是 padding。</figcaption></figure>
+<h3>實測</h3>
+<p>兩個 thread 各自累加一個變數，只改變兩個變數的距離：</p>
+<code-block src="false_sharing.c" title="false_sharing.c"></code-block>
+<out-block note="gcc 13.3.0 -fopenmp -Wall -O2，Intel Xeon 虛擬機，2 個 thread。跑兩次，結果相近。">gap=  8 bytes  same line: yes  a=20000000 b=20000000  T=0.688 s
+gap= 16 bytes  same line: yes  a=20000000 b=20000000  T=0.687 s
+gap= 32 bytes  same line: yes  a=20000000 b=20000000  T=0.668 s
+gap= 64 bytes  same line: no   a=20000000 b=20000000  T=0.129 s
+gap=128 bytes  same line: no   a=20000000 b=20000000  T=0.128 s</out-block>
+<p>距離一到 64 bytes，時間從 0.69 秒掉到 0.13 秒，約快五倍，數值則始終正確。這裡刻意用 <code>atomic</code>，（一次完成、不會被打斷的更新，<a href="#l4-sync">Lecture 4</a> 會講）強迫每次更新都先取得整條 line，好讓效果穩定出現。</p>
+<p>如果只用普通的 <code>x++</code>，在這台機器上差距只有幾個百分點，因為 CPU 會把連續的寫入先暫存在核心內，一次合併處理；編譯器也可能把累加留在暫存器，最後才寫回。所以 false sharing 的嚴重程度依 CPU、編譯選項和寫入頻率而不同，不能看到共用 line 就斷定慢幾倍。考試時說明機制，實務上用量測確認。Linux 的 <code>perf c2c</code> 可以找出是哪條 line 在彈跳。</p>
+<aside class="fix"><h3>講義寫法與修正</h3><p>L3 第 22 頁的範例在 <code>parallel sections</code> 裡直接寫 <code>x++; y++;</code>，少了 <code>#pragma omp section</code>。沒有標記時，整個區塊只算一個 section，兩行由同一個 thread 依序執行，示範不出 false sharing。要在兩行前面各加一個 <code>#pragma omp section</code>。</p></aside>
+
+<h2 id="l3-smt">SMT：一個核心假裝成兩個</h2>
+<p>一位廚師在等烤箱時，可以先去切另一道菜的材料，一個人就能照顧兩道菜。核心也能這樣做。核心裡有好幾個運算單元，一個 thread 常常填不滿：它在等記憶體，或指令之間有相依。<strong>Simultaneous Multithreading</strong>（SMT，同時多執行緒，Intel 稱 Hyper-Threading）讓一個核心同時保存兩個 thread 的執行狀態，把空著的單元拿給另一個用。</p>
+<figure class="fx"><div class="bxs"><div><b>沒有 SMT</b><cells>
+週期~1 | 0:A 0:A _: _:
+週期~2 | 0:A _: _: _:
+週期~3 | w:等 w:等 w:等 w:等
+週期~4 | 0:A 0:A 0:A _:
+</cells></div><div><b>有 SMT</b><cells>
+週期~1 | 0:A 0:A 1:B _:
+週期~2 | 0:A 1:B 1:B 1:B
+週期~3 | 1:B 1:B w:等 w:等
+週期~4 | 0:A 0:A 0:A 1:B
+</cells></div></div><figcaption>每列是一個週期，每格是一個運算單元。A 等記憶體時，B 可以使用同一批單元。A 沒有變快，但核心每個週期做的事變多了。</figcaption></figure>
+<p>作業系統會看到兩倍的 <strong>logical cores</strong>（邏輯核心，看起來像獨立核心的執行位置），<strong>但運算單元沒有變兩倍</strong>。例如筆電規格寫「8 核心 16 執行緒」，就是 8 個實體核心各假裝成兩個。兩個 threads 都在等記憶體時，SMT 很有幫助；如果一個 thread 就能把浮點單元塞滿（例如最佳化過的矩陣乘法），兩個 thread 只會互搶單元和 cache，可能更慢。所以 HPC 常見的起點是每個實體核心一個 thread，再實測要不要開到兩倍。計算 efficiency 時，\(N\) 用實體核心數還是 logical cores，也要寫清楚。</p>
+<p>它和 <strong>context switch</strong>（切換執行者）不同。Context switch 是作業系統把一個 thread 換下來、換另一個上去，同一刻只有一個在執行；SMT 是兩個 thread 的指令在同一個週期裡一起執行，由硬體直接完成。</p>
+
+<h2 id="l3-threads">Threads 共用什麼、各自有什麼</h2>
+<terms>
+Heap | 用 <code>malloc</code> 要來的大塊空間，整個 process 共用，像辦公室的公共儲藏室。
+Stack | 函式的區域變數放的地方，每個 thread 各有一個，像個人抽屜。
+暫存器（register） | 核心手上正在計算的幾個數字。
+程式計數器（program counter） | 記錄這個 thread 執行到哪一行，像書籤。
+</terms>
+<figure class="fx"><div class="bx"><b>一個 process</b><div class="in hl">共用：全域變數、<code>malloc</code> 的 heap、程式碼、開啟的檔案</div><div class="cc"><div class="in c0">Thread 0<br>stack、暫存器、程式計數器</div><div class="in c1">Thread 1<br>stack、暫存器、程式計數器</div><div class="in c2">Thread 2<br>stack、暫存器、程式計數器</div></div></div>
+<figcaption>在平行區段裡宣告的區域變數放在各 thread 自己的 stack，天生就是 private。這就是 OpenMP 變數範圍規則的由來。</figcaption></figure>
+<p>共用讓合作變容易，也讓出錯變容易。Lecture 4 會用 OpenMP 控制哪些變數共用、哪些各自一份，以及大家該在哪裡等一下。</p>
+
+<h2 id="l3-traps">常見陷阱</h2>
+<p>這幾個說法聽起來合理，其實都不對。</p>
+<ul><li><strong>「有 cache coherence，所以不用同步。」</strong>Coherence 不會讓讀、加、寫變成一步。</li>
+<li><strong>「沒有共用變數，所以不會互相影響。」</strong>同一條 cache line 就會。</li>
+<li><strong>「S 狀態代表主記憶體是最新的。」</strong>MESI 成立，MOESI 不一定，因為可能有 {{O}}。</li>
+<li><strong>「NUMA 是分散式記憶體。」</strong>記憶體實體上分散，但仍是同一個位址空間。</li></ul>
+
+<h2 id="l3-practice">練習題</h2>
+<p>推測的考法是給一串讀寫操作，要求填出每一步的狀態。</p>
+<details><summary>1. MOESI，兩個核心，初始都是 I。依序：C0 讀、C0 寫、C1 讀、C1 寫、C0 讀。填出每一步的狀態與主記憶體是否最新。</summary>
+<div class="scroll"><table class="stack"><thead><tr><th>操作</th><th>C0</th><th>C1</th><th>主記憶體</th></tr></thead><tbody><tr><td>C0 讀</td><td>{{E}}</td><td>{{I}}</td><td>最新</td></tr><tr><td>C0 寫</td><td>{{M}}</td><td>{{I}}</td><td>過期</td></tr><tr><td>C1 讀</td><td>{{O}}</td><td>{{S}}</td><td>過期</td></tr><tr><td>C1 寫</td><td>{{I}}</td><td>{{M}}</td><td>過期</td></tr><tr><td>C0 讀</td><td>{{S}}</td><td>{{O}}</td><td>過期</td></tr></tbody></table></div>
+<p>第四步 C1 從 {{S}} 寫入，要作廢 C0 的 {{O}}。C0 不必先寫回，因為 C1 手上已有最新的整條 line。</p></details>
+<details><summary>2. 同一串操作改用 MESI，哪幾步不同？</summary><p>第三步 C1 讀時，C0 從 {{M}} 變 {{S}}，C1 也是 {{S}}，主記憶體同時更新。第五步同理，C1 變 {{S}}、C0 是 {{S}}，主記憶體再更新一次。所以 MESI 多了兩次寫回主記憶體。</p></details>
+<details><summary>3. 結構 struct { double a; double b; } s[4]，四個 thread 各自更新 s[tid].a。假設陣列對齊 64 bytes，有沒有 false sharing？怎麼改？</summary><p>一個元素 16 bytes，四個元素共 64 bytes，剛好全在同一條 line，有 false sharing。把每個元素補到 64 bytes，也就是再加 48 bytes 的 padding；或讓每個 thread 累加區域變數，最後才寫回一次。後者不浪費記憶體，通常更好。</p></details>
+<details><summary>4. t_hit = 2 ns、t_miss = 80 ns。miss 比例從 5% 降到 1%，AMAT 改善幾倍？</summary>\[ 2 + 0.05\times80 = 6\ \text{ns}, \qquad 2+0.01\times80 = 2.8\ \text{ns}, \qquad \frac{6}{2.8}\approx2.14 \]</details>
+<details><summary>5. 陣列在 socket 0 序列初始化，再由兩個 socket 平行計算。這是正確性問題還是效能問題？怎麼修？</summary><p>效能問題。Socket 1 的存取都是遠端，而且全部擠在 socket 0 的記憶體頻寬。把初始化也寫成 <code>parallel for schedule(static)</code>，和計算用相同的分配，並固定 thread 的位置。</p></details>
+</section>

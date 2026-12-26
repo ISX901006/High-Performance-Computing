@@ -1,0 +1,10 @@
+{
+  "name": "high-performance-computing",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.mjs" },
+  "devDependencies": {
+    "highlight.js": "11.11.1",
+    "katex": "0.16.22"
+  }
+}

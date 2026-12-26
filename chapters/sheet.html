@@ -1,0 +1,126 @@
+<section class="view" id="sheet" data-title="考前速查">
+<header class="chap"><h1>考前速查</h1><p class="lead">收錄 Lecture 1 到 6 的公式、OpenMP 語法、環境變數、指令與常見錯誤。每一項的來龍去脈請回到各講。</p></header>
+<h2 id="sheet-formula">公式</h2>
+<div class="scroll"><table class="stack"><thead><tr><th>名稱</th><th>公式</th><th>提醒</th></tr></thead><tbody>
+<tr><td>動態功率</td><td>\(P\propto CV^2f\)</td><td>\(V\propto f\) 時 \(P\propto f^3\)</td></tr>
+<tr><td>Speedup</td><td>\(S=T(1)/T(N)\)</td><td>說明基準是 relative 或 absolute</td></tr>
+<tr><td>Efficiency</td><td>\(E=S/N\)</td><td>weak scaling 用 \(T(1)/T(N)\)</td></tr>
+<tr><td>Cost</td><td>\(C=N\,T(N)=T(1)/E\)</td><td>單位是 core-second</td></tr>
+<tr><td>Amdahl</td><td>\(S_A=\dfrac{1}{\alpha+(1-\alpha)/N}\)</td><td>上限 \(1/\alpha\)，題目固定</td></tr>
+<tr><td>Gustafson</td><td>\(S_G=\alpha+N(1-\alpha)\)</td><td>題目隨 \(N\) 放大，無上限</td></tr>
+<tr><td>反推 \(\alpha\)</td><td>\(\alpha=\dfrac{1/S-1/N}{1-1/N}\)</td><td>隨 \(N\) 上升表示 overhead 在成長</td></tr>
+<tr><td>理論峰值</td><td>核心數 \(\times\) 時脈 \(\times\) 每週期 flops</td><td>排名看 \(R_\text{max}\)</td></tr>
+<tr><td>Roofline</td><td>\(P=\min(P_\text{peak},\,B\cdot I)\)</td><td>\(I=W/Q\)，flops/byte</td></tr>
+<tr><td>Machine balance</td><td>\(I^*=P_\text{peak}/B\)</td><td>\(I<I^*\) 為 memory-bound</td></tr>
+<tr><td>搬資料時間</td><td>\(T=L+m/B\)</td><td>小量看 latency，大量看 bandwidth</td></tr></tbody></table></div>
+<div class="scroll"><table class="stack"><thead><tr><th>名稱</th><th>公式</th><th>提醒</th></tr></thead><tbody>
+<tr><td>三角形迴圈，block</td><td>\(S\approx\dfrac{p^2}{2p-1}\)</td><td>\(p=4\) 時約 2.29；cyclic 則接近 \(p\)</td></tr>
+<tr><td>一條 line 幾個元素</td><td>\(64/\text{sizeof}\)</td><td><code>double</code> 8 個，<code>int</code> 16 個</td></tr>
+<tr><td>Padding</td><td>\(64-\text{sizeof}\) bytes</td><td><code>double</code> 補 56 bytes</td></tr>
+<tr><td>Block-cyclic 擁有者</td><td>\(\lfloor i/b\rfloor \bmod p\)</td><td>\(b=1\) 是 cyclic，\(b=n/p\) 是 block</td></tr>
+<tr><td>Imbalance</td><td>\(\dfrac{\max_i|V_i|}{|V|/k}\)</td><td>1 最好</td></tr>
+<tr><td>Graph Laplacian</td><td>\(L=D-A\)</td><td>每列和是 0；最小特徵值是 0</td></tr>
+<tr><td>Cut</td><td>\(\tfrac14x^TLx,\ x_i=\pm1\)</td><td>兩組一樣大時 \(\ge n\lambda_2/4\)</td></tr>
+<tr><td>半頻寬訊息大小</td><td>\(m_{1/2}=L\,B\)</td><td>比它小的訊息要合併</td></tr>
+<tr><td>Ring / mesh / torus 直徑</td><td>\(\lfloor n/2\rfloor,\ 2(\sqrt n-1),\ 2\lfloor\sqrt n/2\rfloor\)</td><td>link 數 \(n,\ 2\sqrt n(\sqrt n-1),\ 2n\)</td></tr>
+<tr><td>Broadcast</td><td>\(\lceil\log_2p\rceil(L+m/B)\)</td><td>linear 是 \((p-1)(L+m/B)\)</td></tr>
+<tr><td>KL gain</td><td>\(D_a+D_b-2c_{ab}\)</td><td>\(D=\) 對外邊數 \(-\) 對內邊數</td></tr></tbody></table></div>
+<h2 id="sheet-omp">OpenMP directive</h2>
+<p>先記最常用的一行：<code>#pragma omp parallel for reduction(+:sum) schedule(static)</code>。其他構件是在它不夠用時才加上去。</p>
+<div class="scroll"><table class="stack"><thead><tr><th>Directive</th><th>作用</th><th>結尾等待</th></tr></thead><tbody>
+<tr><td><code>parallel</code></td><td>建立一組 thread，每個都執行整個區塊</td><td>有，不能取消</td></tr>
+<tr><td><code>for</code></td><td>把迴圈的迭代分給現有的 thread</td><td>有，可用 <code>nowait</code></td></tr>
+<tr><td><code>sections</code> / <code>section</code></td><td>每個 <code>section</code> 由一個 thread 執行一次</td><td>有，可用 <code>nowait</code></td></tr>
+<tr><td><code>single</code></td><td>任一個 thread 執行一次</td><td>有，可用 <code>nowait</code></td></tr>
+<tr><td><code>master</code>（5.1 起改用 <code>masked</code>）</td><td>只由 thread 0 執行</td><td>沒有</td></tr>
+<tr><td><code>critical</code></td><td>一次只有一個 thread 進入；沒命名的共用同一把鎖</td><td>沒有</td></tr>
+<tr><td><code>atomic</code></td><td>保護單一記憶體位置的更新</td><td>沒有</td></tr>
+<tr><td><code>barrier</code></td><td>所有 thread 到齊才繼續</td><td>本身就是等待</td></tr>
+<tr><td><code>task</code> / <code>taskwait</code></td><td>產生工作放進池子；等自己直接產生的 task 做完</td><td>由 <code>taskwait</code> 決定</td></tr>
+<tr><td><code>ordered</code></td><td>區塊依迭代順序執行，<code>for</code> 也要加 <code>ordered</code></td><td>沒有</td></tr></tbody></table></div>
+<h2 id="sheet-clause">OpenMP clause</h2>
+<div class="scroll"><table class="stack"><thead><tr><th>Clause</th><th>意思</th><th>提醒</th></tr></thead><tbody>
+<tr><td><code>shared(x)</code></td><td>大家用同一份</td><td>區段外宣告的變數預設如此</td></tr>
+<tr><td><code>private(x)</code></td><td>每個 thread 一份</td><td>進入時沒有初值，離開後不帶回</td></tr>
+<tr><td><code>firstprivate(x)</code></td><td>private，加上帶入原值</td><td>值只在 thread 開始時複製一次</td></tr>
+<tr><td><code>lastprivate(x)</code></td><td>private，加上帶出最後一圈的值</td><td>是最後一個迭代，不是最後完成的 thread</td></tr>
+<tr><td><code>reduction(op:x)</code></td><td>各自累加，最後合併</td><td>會加上 <code>x</code> 原本的值，所以要初始化</td></tr>
+<tr><td><code>schedule(static[,c])</code></td><td>事前分好</td><td>工作均勻，或用 <code>c=1</code> 處理有規律的不均勻</td></tr>
+<tr><td><code>schedule(dynamic[,c])</code></td><td>做完再領，預設一次一圈</td><td>工作不可預測；每次領取有成本</td></tr>
+<tr><td><code>schedule(guided[,c])</code></td><td>先領大塊，越領越小</td><td>重的迭代在最前面時不理想</td></tr>
+<tr><td><code>collapse(n)</code></td><td>把 n 層迴圈合成一層再分</td><td>各層都不能有相依性</td></tr>
+<tr><td><code>nowait</code></td><td>取消結尾的等待</td><td>後面不能用到還沒算完的結果</td></tr>
+<tr><td><code>default(none)</code></td><td>強迫寫清楚每個變數</td><td>找漏掉的 private 很有用</td></tr></tbody></table></div>
+<h2 id="sheet-mpi">MPI</h2>
+<p>骨架固定是 <code>MPI_Init</code>、<code>MPI_Comm_rank</code>、<code>MPI_Comm_size</code>、通訊、<code>MPI_Finalize</code>。Collective 一定要每個 rank 都呼叫。</p>
+<div class="scroll"><table class="stack"><thead><tr><th>函式</th><th>作用</th><th>提醒</th></tr></thead><tbody>
+<tr><td><code>MPI_Send</code> / <code>MPI_Recv</code></td><td>一對一</td><td>Send 返回只代表 buffer 可重用；都先 Send 可能 deadlock</td></tr>
+<tr><td><code>MPI_Sendrecv</code></td><td>同時送和收</td><td>互相交換時的首選</td></tr>
+<tr><td><code>MPI_Isend</code> / <code>MPI_Irecv</code></td><td>立刻返回</td><td><code>MPI_Wait</code> 之前不能動 buffer</td></tr>
+<tr><td><code>MPI_Bcast</code></td><td>root 的同一份給每個人</td><td>不是 root 送、別人 Recv</td></tr>
+<tr><td><code>MPI_Scatter</code> / <code>MPI_Gather</code></td><td>切塊分出去；依 rank 收回來</td><td>count 是每人的數量；除不盡用 <code>v</code> 版</td></tr>
+<tr><td><code>MPI_Reduce</code> / <code>MPI_Allreduce</code></td><td>合併成一個；結果只給 root 或給每個人</td><td>非 root 的 Reduce 結果沒有意義</td></tr>
+<tr><td><code>MPI_Scan</code></td><td>rank 0 到自己的累計</td><td>包含自己</td></tr>
+<tr><td><code>MPI_Allgather</code> / <code>MPI_Alltoall</code></td><td>每人都有全部；每人給每人不同的一塊</td><td>Alltoall 等於轉置</td></tr></tbody></table></div>
+<h2 id="sheet-env">環境變數與指令</h2>
+<div class="scroll"><table class="stack"><thead><tr><th>寫法</th><th>作用</th></tr></thead><tbody>
+<tr><td><code>OMP_NUM_THREADS=8</code></td><td>thread 數</td></tr>
+<tr><td><code>OMP_SCHEDULE="dynamic,4"</code></td><td>只對 <code>schedule(runtime)</code> 有效</td></tr>
+<tr><td><code>OMP_PLACES=cores</code></td><td>可放 thread 的位置，另有 <code>threads</code>、<code>sockets</code> 或自訂清單</td></tr>
+<tr><td><code>OMP_PROC_BIND=close</code></td><td>靠近放，共用 cache；<code>spread</code> 分散放，拿到更多頻寬</td></tr>
+<tr><td><code>gcc -fopenmp -Wall -O2 a.c -o a</code></td><td>沒有 <code>-fopenmp</code> 時，directive 會被忽略</td></tr>
+<tr><td><code>gcc -E</code> / <code>-S</code> / <code>-c</code></td><td>停在前處理 / 組合語言 / 目的檔</td></tr>
+<tr><td><code>$@</code>、<code>$&lt;</code>、<code>$^</code></td><td>Makefile：目標、第一個相依檔、全部相依檔</td></tr>
+<tr><td><code>=</code>、<code>:=</code>、<code>?=</code>、<code>+=</code></td><td>Makefile：用到才展開、立刻展開、沒設定才設、附加</td></tr>
+<tr><td><code>"$@"</code>、<code>"$*"</code></td><td>Shell：保持每個參數獨立；合成一個字串</td></tr>
+<tr><td><code>( )</code>、<code>(( ))</code></td><td>Shell：在 subshell 執行指令；整數運算</td></tr>
+<tr><td><code>mpicc a.c -o a</code>、<code>mpirun -np 4 ./a</code></td><td>MPI：編譯；啟動 4 個 process</td></tr>
+<tr><td><code>qsub</code>、<code>qstat</code>、<code>qdel</code></td><td>PBS：提交、查詢、刪除工作</td></tr></tbody></table></div>
+<h2 id="sheet-moesi">MOESI 狀態</h2>
+<div class="scroll"><table class="stack"><thead><tr><th>狀態</th><th>別人有副本嗎</th><th>主記憶體</th><th>自己要寫入時</th></tr></thead><tbody>
+<tr><td>{{M}} Modified</td><td>沒有</td><td>過期，由我負責寫回</td><td>直接寫</td></tr>
+<tr><td>{{O}} Owned</td><td>可能有 S</td><td>可能過期，由我負責寫回</td><td>先作廢別人的</td></tr>
+<tr><td>{{E}} Exclusive</td><td>沒有</td><td>最新</td><td>直接寫，變成 M</td></tr>
+<tr><td>{{S}} Shared</td><td>可能有</td><td>有 O 存在時可能過期</td><td>先作廢別人的</td></tr>
+<tr><td>{{I}} Invalid</td><td>不一定</td><td>不一定</td><td>先取得最新資料</td></tr></tbody></table></div>
+<h2 id="sheet-numbers">講義例題的數字</h2>
+<p>熟悉這幾組答案，可以用來檢查自己有沒有代錯。</p>
+<div class="scroll"><table><thead><tr><th>題目</th><th>答案</th></tr></thead><tbody>
+<tr><td>\(\alpha=0.3,\ N=4\)，Amdahl</td><td>\(2.11\)，極限 \(3.33\)</td></tr>
+<tr><td>\(\alpha=0.3,\ N=4\)，Gustafson</td><td>\(3.1\)</td></tr>
+<tr><td>EPYC 9655 峰值</td><td>\(7.9872\) TFLOPS</td></tr>
+<tr><td>EPYC 9655 平衡點</td><td>\(13\) flops/byte，講義算法對應 \(n=156\)</td></tr>
+<tr><td>H100 PCIe 平衡點</td><td>\(9.24\) flops/byte</td></tr></tbody></table></div>
+<h2 id="sheet-pairs">一句話分辨</h2>
+<div class="scroll"><table class="stack"><thead><tr><th>容易混淆</th><th>差別</th></tr></thead><tbody>
+<tr><td>Amdahl / Gustafson</td><td>題目固定求更快，對上時間固定求更大</td></tr>
+<tr><td>Strong / weak scaling</td><td>總工作量固定，對上每個處理器的工作量固定</td></tr>
+<tr><td>Concurrent / parallel / distributed</td><td>都在進行中；同一瞬間都在執行；分在多台機器上</td></tr>
+<tr><td>SIMD / SIMT</td><td>一個指令作用於一條寬暫存器；一個指令由一組各有狀態的 thread 執行</td></tr>
+<tr><td>CPU / GPU</td><td>縮短單一 thread 的時間；提高全部 thread 的總產量</td></tr>
+<tr><td>Process / thread</td><td>記憶體各自獨立；共用同一塊記憶體</td></tr>
+<tr><td>UMA / NUMA</td><td>到每塊記憶體一樣遠；自己 socket 的比較近</td></tr>
+<tr><td>Snooping / directory</td><td>廣播給所有核心；查名冊只通知有副本的</td></tr>
+<tr><td>MESI / MOESI</td><td>髒資料要分享時先寫回；多一個 O，不寫回也能分享</td></tr>
+<tr><td>Coherence / consistency / synchronization</td><td>同一個位址的值一致；不同位址的先後順序；程式自己安排的等待與互斥</td></tr>
+<tr><td>Race condition / false sharing</td><td>寫同一個變數，結果會錯；寫同一條 line 的不同變數，結果正確但慢</td></tr>
+<tr><td>Critical / atomic / reduction</td><td>保護一段程式；保護一次更新；各自累加最後才合併，最快</td></tr>
+<tr><td>Single / sections / task</td><td>一段工作做一次；固定幾段分給不同 thread；數量不固定或遞迴的工作</td></tr>
+<tr><td>OpenMP / MPI</td><td>thread 共用記憶體，怕 race；process 記憶體獨立，怕 deadlock</td></tr>
+<tr><td>Eager / rendezvous</td><td>小訊息先暫存就返回；大訊息等對方準備好</td></tr>
+<tr><td>Blocking / non-blocking</td><td>返回時 buffer 可用；立刻返回，之後用 Wait 確認</td></tr>
+<tr><td>Static / dynamic network</td><td>節點直接連鄰居；經由 switch，路徑可變</td></tr>
+<tr><td>Fat-tree / dragonfly</td><td>路多但線多、貴；直徑小、線少，但路由複雜</td></tr>
+<tr><td>Block / cyclic / block-cyclic</td><td>locality 好；負載平衡好；用 block size 折衷</td></tr>
+<tr><td>Spectral / geometric / multilevel</td><td>看整體連線但慢；只看座標最快；縮小、切、放大修正，適合大圖</td></tr>
+<tr><td>Memory-bound / compute-bound</td><td>減少搬資料或換大頻寬；向量化、加核心或用 GPU</td></tr></tbody></table></div>
+<h2 id="sheet-terms">名詞表</h2>
+<p>各章「先認識這幾個詞」的整理，忘記時從這裡查，點章名可以回到原處。</p>
+<!--TERMS-->
+
+<h2 id="sheet-mistakes">常見錯誤</h2>
+<p>錯誤分兩類，剛好對應全文的兩個問題。第一類會讓答案錯，第二類答案對但很慢。</p>
+<div class="bxs"><div class="bx"><b>結果會錯</b><ul><li>共用的累加變數沒有 reduction。</li><li>內層的 <code>j</code> 在外面宣告，忘了 <code>private(j)</code>。</li><li>累加變數或 <code>B[tid]</code> 沒有初始化。</li><li>把檢查放在 critical 外、更新放在裡面。</li><li>有相依性的迴圈直接加 <code>collapse</code>。</li><li><code>nowait</code> 之後馬上用還沒算完的資料。</li><li>MPI 只有 root 呼叫 collective，或 <code>n / size</code> 漏掉餘數。</li><li>C 的 <code>3/10</code> 是 0；<code>int</code> 累加超過約 21 億會溢位。</li></ul></div>
+<div class="bx"><b>結果對，但是慢</b><ul><li>每圈都進 critical 或 atomic。</li><li>不同 thread 寫相鄰的陣列元素，造成 false sharing。</li><li>工作不均勻卻用預設的 static。</li><li>迴圈太短，建立 thread 比計算還久。</li><li>平行放在內層，反覆 fork-join。</li><li>NUMA 機器上由一個 thread 初始化全部資料。</li><li>MPI 一次只送一個小元素，latency 付了很多次。</li><li>沿著行讀 row-major 的陣列。</li></ul></div></div>
+<p style="margin-top:16px">計算題交卷前再檢查：\(\alpha\) 是序列比例而不是可平行比例；每個數字都帶單位；Numba 計時前已先呼叫一次；Laplacian 每列和是 0。</p>
+</section>

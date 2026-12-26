@@ -1,0 +1,130 @@
+<section class="view" id="l5" data-title="Lecture 5 OpenMP 練習">
+<header class="chap"><h1>Lecture 5：OpenMP 三道題，檢驗真的懂了沒</h1>
+<p class="lead">預測輸出並解釋原因、判斷程式對錯與效率、寫出 directive 並比較排程。推測 Final Quiz 的 OpenMP 題型會接近這三題。</p></header>
+<p>這一講沒有新概念，三題剛好對應前面反覆問的兩個問題。Q1 問正確性，Q2 同時問正確性和效能，Q3 假設程式已經正確，專問效能。讀到任何一段 OpenMP 程式，建議照同一個順序檢查。</p>
+<flow cap="讀一段平行程式的固定步驟。前兩步決定對不對，後兩步決定快不快。">
+找出共用變數 :: 哪些在區段外宣告？
+> 有沒有人寫
+找 race :: 有同步或 reduction 嗎？
+> 沒有 race
+看 cache line :: 不同 thread 寫的位置相鄰嗎？
+> 最後
+看負載 :: 每個 thread 的工作一樣多嗎？
+</flow>
+
+<h2 id="l5-q1">Q1：這段程式會印出什麼</h2>
+<p>題目（L5 第 3 頁，程式碼取自圖片）：預測在多核心系統上執行多次可能的輸出，解釋差異的原因，並提出正確的平行加總方法。</p>
+<div class="code"><header><span>講義原文</span></header><pre tabindex="0"><code><span class="ln">int sum = 0;
+</span><span class="ln">#pragma omp parallel for
+</span><span class="ln">for (int i = 0; i &lt; N; i++) {
+</span><span class="ln mk">    sum += i;
+</span><span class="ln">}
+</span><span class="ln">printf("Sum = %d\n", sum);
+</span></code></pre></div>
+<p class="ctx"><strong>情境。</strong>四個 thread 一起把 0 到 \(N-1\) 加到同一個 <code>sum</code>。先用小數字確認正確答案：\(N=5\) 時是 \(0+1+2+3+4=10\)，公式 \(N(N-1)/2=5\times4/2=10\)，相符。問題是平行執行時<strong>還會不會得到這個值</strong>。</p>
+<h3>解答</h3>
+<p><strong>輸出。</strong>正確值是 \(\dfrac{N(N-1)}{2}\)，但實際輸出每次可能不同，通常比正確值小，偶爾剛好正確。只用一個 thread 時才保證正確。</p>
+<p><strong>原因。</strong><code>sum</code> 在平行區段外宣告，預設是 shared。<code>sum += i</code> 包含讀、加、寫三步，沒有任何保護。兩個 thread 可能讀到同一個舊值，各自加完再寫回，後寫的蓋掉先寫的，其中一次更新就遺失了。這是 data race，C 標準視為未定義行為。</p>
+<lanes cap="sum 目前是 10。T0 要加 1，T1 要加 6，正確結果是 17，最後記憶體裡是 16。">
+T0 | 0:2:讀~10 0:2:算~11 0:2:寫~11 _:2:
+T1 | _:1: 1:2:讀~10 1:2:算~16 _:1: 1:2:寫~16
+</lanes>
+<p>實際編譯後觀察到的樣子可能更極端。我們用 \(N=100000\)、累加 <code>i % 10</code>，正確答案是 450000：</p>
+<out-block note="q1_race.c，gcc 13.3.0 -fopenmp，4 個 thread，各執行 6 次。">-O2  225000 112500 112500 112500 112500 225000
+-O0  116970 188964 112515 119255 148997 112500</out-block>
+<p>用 <code>-O2</code> 時，數字總是 112500 的倍數，剛好是四分之一。原因是編譯器讓每個 thread 先在暫存器裡把自己那一段加完，最後才讀寫 <code>sum</code> 一次，所以遺失的是「某個 thread 的整份結果」。沒開最佳化時每圈都讀寫，遺失的次數就沒有規律。<strong>輸出很穩定，不代表程式正確。</strong></p>
+<p><strong>正確做法。</strong>一般原則是「各自累加，最後合併」：<strong>每個 thread 有自己的部分和，迴圈中不碰共用變數，結束時才合併一次</strong>。OpenMP 的寫法是 reduction：</p>
+<code-block src="q1_ok.c" title="正確版" mark="6"></code-block>
+<out-block>Sum = 450000</out-block>
+<p>也可以手動宣告區域變數，再用一次 critical 合併。把 critical 或 atomic 放在迴圈裡，答案也對，但每圈都要同步，比序列版還慢。回答時點出這個效能差異，會比只寫「加 critical」完整。</p>
+<p>另外注意<strong>溢位</strong>（overflow，數字大到型別裝不下，結果會變成錯的值）：題目的 <code>sum</code> 是 <code>int</code>，累加 <code>i</code> 到 \(N=100000\) 時總和約 \(5\times10^9\)，超過 32-bit 上限 \(2^{31}-1\approx2.1\times10^9\)。即使修好 race，也要改用 <code>long long</code>。</p>
+
+<h3>變化題</h3>
+<details><summary>Q1-A. 把迴圈主體改成 if (a[i] &gt; m) m = a[i];，用來找最大值。加上 #pragma omp critical 在 m = a[i]; 前面，對嗎？</summary><p>仍然錯。檢查 <code>a[i] &gt; m</code> 在 critical 外面。T0 和 T1 都看到 <code>m = 5</code>，T0 要寫 9，T1 要寫 7，兩個都通過檢查；T0 先寫 9，T1 再進去寫 7，最大值就變小了。要把整個 <code>if</code> 放進 critical，或在 critical 裡再檢查一次。最好的寫法是 <code>reduction(max:m)</code>。</p></details>
+<details><summary>Q1-B. 下面的程式印出什麼？哪些部分固定？ int c = 0; #pragma omp parallel num_threads(4) { #pragma omp atomic c++; printf("%d ", c); }</summary><p><code>c++</code> 有保護，所以最後 <code>c</code> 一定是 4。但 <code>printf</code> 讀取 <code>c</code> 時沒有保護，又是一個 data race：可能印 1 2 3 4、4 4 4 4、2 2 3 4 等。只能預期印出四個數字，每個通常在 1 到 4 之間。要讓每個 thread 拿到不同的號碼，用 <code>atomic capture</code>：</p>
+<div class="code"><header><span>修正</span></header><pre tabindex="0"><code><span class="ln">int mine;
+</span><span class="ln">#pragma omp atomic capture
+</span><span class="ln">mine = ++c;                 /* 加 1 和取值合成一步 */
+</span><span class="ln">printf("%d ", mine);
+</span></code></pre></div><p>這樣 1 到 4 各出現一次，但順序仍不固定。</p></details>
+
+<h2 id="l5-q2">Q2：每個 thread 用自己的格子</h2>
+<p>一個比較聰明的想法是：不要大家搶同一個變數，改成每個 thread 一個格子。像四個人各拿一張紙記自己的數字，只是這四張紙黏在同一塊板子上。</p>
+<p>題目（L5 第 4 頁）：程式設計者希望每個 thread 把自己的和累加到 <code>B[tid]</code>。(a) 一定正確嗎？(b) 在多核心系統上有效率嗎？</p>
+<div class="code"><header><span>講義原文</span></header><pre tabindex="0"><code><span class="ln">#define N 1000
+</span><span class="ln">int A[N];
+</span><span class="ln">int B[4];
+</span><span class="ln">
+</span><span class="ln">#pragma omp parallel for
+</span><span class="ln">for (int i = 0; i &lt; N; i++) {
+</span><span class="ln">    int tid = omp_get_thread_num();
+</span><span class="ln">    B[tid] += A[i];
+</span><span class="ln">}
+</span></code></pre></div>
+<h3>(a) 正確性</h3>
+<p>不一定，要看三個條件。先講沒有問題的部分：<code>tid</code> 宣告在迴圈內，是 private；不同 thread 寫不同的 <code>B[tid]</code>，所以沒有 race。真正的風險有三個。</p>
+<div class="bxs"><div class="bx"><b>thread 超過 4 個</b><cells>
+B | 0:0 1:1 2:2 3:3 x:4? x:5?
+</cells>8 核心的機器預設常開 8 個 thread，<code>B[4]</code> 以後<strong>越界</strong>（寫到陣列範圍外），會改到別的資料或當掉。</div>
+<div class="bx"><b>B 沒有初始化</b>如果宣告在函式內，初值不確定。只有宣告在函式外（全域）才自動是 0。</div>
+<div class="bx"><b>缺少最後合併</b><code>B</code> 只是四個部分和。想要總和，還要把 <code>B[0]</code> 到 <code>B[3]</code> 加起來。</div></div>
+<p>所以完整的回答是：在 thread 數不超過 4、而且 <code>B</code> 已初始化為 0 的前提下，部分和正確；題目的程式沒有保證這兩件事。</p>
+<h3>(b) 效率</h3>
+<p><strong>沒有效率，原因是 false sharing</strong>（不同 thread 寫不同變數，但變數在同一條 cache line 上，硬體得一直把那條 line 搬來搬去）。一個 <code>int</code> 是 4 bytes，四個共 16 bytes，幾乎一定在同一條 64-byte cache line。每個 thread 更新自己的格子時，會作廢其他核心手上的同一條 line，line 在核心間來回搬運。另外，\(N=1000\) 太小，1000 次加法不到 1 微秒，建立平行區段的成本就可能超過計算本身。</p>
+<cells cap="B 的四個元素與後面的空間。顏色是寫入的 thread，整條 line 一起被作廢。">
+64-byte~line | 0:B0 1:B1 2:B2 3:B3 n:· n:· n:· n:· n:· n:· n:· n:· n:· n:· n:· n:·
+</cells>
+<code-block src="q2.c" title="修正 (a)，並示範更好的寫法"></code-block>
+<out-block note="gcc 13.3.0 -fopenmp -Wall -O2。">B = 250 250 250 250, total = 1000
+reduction total = 1000</out-block>
+<p>改善效率的方法依優先順序是：只要總和就用 <code>reduction</code>；需要各 thread 的部分和，就先累加到區域變數，迴圈後才寫一次 <code>B[tid]</code>；最後才考慮 padding，寫成 <code>B[4][16]</code>，因為 16 個 <code>int</code> 是 64 bytes。</p>
+<p>實際執行時，最佳化可能把累加留在暫存器，讓 false sharing 不明顯。考試回答機制即可，不要寫出「一定慢幾倍」這種數字。</p>
+<h3>變化題</h3>
+<details><summary>Q2-A. 把 B 改成 double B[4][8]，每個 thread 用 B[tid][0]。陣列起點沒有對齊 64 bytes，還會有 false sharing 嗎？</summary><p>四個 <code>B[tid][0]</code> 之間不會。相鄰兩個相隔剛好 64 bytes，不管起點在哪裡，都不可能落在同一條 64-byte line。但沒有對齊時，<code>B[0][0]</code> 可能和陣列<strong>前面</strong>的其他變數共用一條 line。可以在 Lecture 3 的<a href="#ix-false">互動圖</a>把 padding 設為 56，再移動起點來確認。</p></details>
+<details><summary>Q2-B. 統計直方圖：#pragma omp parallel for 之後 hist[data[i]]++;，共 256 格。正確嗎？怎麼改？</summary><p>不正確。和 Q2 不同，這裡不同 thread 可能遇到相同的 <code>data[i]</code>，寫同一格，是 data race。三種修正：在 <code>hist[data[i]]++</code> 前加 <code>#pragma omp atomic</code>，正確，但每次都要同步；每個 thread 有自己的 <code>local[256]</code>，最後用 critical 合併；或直接用陣列 reduction：</p>
+<div class="code"><header><span>C，OpenMP 4.5 起支援陣列區段</span></header><pre tabindex="0"><code><span class="ln">#pragma omp parallel for reduction(+:hist[:256])
+</span><span class="ln">for (long i = 0; i &lt; n; i++)
+</span><span class="ln">    hist[data[i]]++;
+</span></code></pre></div><p>格數不多時最後一種最好。格數有數百萬時，每個 thread 一份副本很耗記憶體，atomic 反而合理。</p></details>
+
+<h2 id="l5-q3">Q3：三角形迴圈怎麼分配</h2>
+<terms>
+靜態（static） | 開始前就決定誰做哪幾列，之後不變，像事先排好的值日表。
+動態（dynamic） | 做完一份再領下一份，像排隊叫號。
+區塊（block） | 每人拿連續的一段，例如 1 到 3 列都歸同一人。
+循環（cyclic） | 像發牌一樣一人一列輪流拿。
+</terms>
+<p>題目（L5 第 5 頁）：在序列程式加入 OpenMP directive，實作 (a) 連續列的靜態區塊分配 (b) 單列的靜態循環分配 (c) 單列的動態分配，並評論各自的效率。</p>
+<div class="code"><header><span>講義原文</span></header><pre tabindex="0"><code><span class="ln">for (i = 0; i &lt; n; i++)
+</span><span class="ln">    for (j = 0; j &lt;= i; j++)
+</span><span class="ln mk">        a[i,j] = calc(i,j);
+</span></code></pre></div>
+<aside class="fix"><h3>講義寫法與修正</h3><p><code>a[i,j]</code> 是數學或 Fortran 的習慣。在 C 裡，逗號運算子會讓它等於 <code>a[j]</code>，必須寫成 <code>a[i][j]</code>。另外 <code>i</code>、<code>j</code> 宣告在迴圈外，<code>i</code> 是平行迴圈變數，自動 private，但 <code>j</code> 是 shared，要加 <code>private(j)</code>，否則多個 thread 共用同一個計數器，會漏算或重複。</p></aside>
+<h3>先看工作的形狀</h3>
+<p class="ctx"><strong>情境。</strong>四個人合力填一個三角形的表格，第 1 列只有 1 格，第 12 列有 12 格。如果照列數平分，分到最下面三列的人會最累。<strong>總共有多少格？最累的人要填多少？</strong>先算這兩個數字，才能比較三種分法。</p>
+<p>第 \(i\) 列有 \(i+1\) 個元素，越下面越長。總工作量是 \(\sum_{i=0}^{n-1}(i+1) = \dfrac{n(n+1)}{2}\approx\dfrac{n^2}{2}\)。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>(a) block</b><div class="tri" data-p="block"></div></div><div class="bx"><b>(b) cyclic</b><div class="tri" data-p="cyclic"></div></div><div class="bx"><b>(c) dynamic（其中一種可能）</b><div class="tri" data-p="dyn"></div></div></div><figcaption>12 列、4 個 thread。每格是一次 calc，數字是負責的 thread。</figcaption></figure>
+<h3>三種寫法</h3>
+<code-block src="q3.c" title="q3.c" mark="22,27,32"></code-block>
+<out-block note="n = 1200，gcc 13.3.0 -fopenmp -Wall -O2，4 個虛擬核心。單次量測，略高於 4 的數字是量測雜訊；略去最後一行 check。">sequential        T=0.1086 s
+(a) static        T=0.0459 s  S=2.37
+(b) static,1      T=0.0266 s  S=4.09
+(c) dynamic,1     T=0.0273 s  S=3.98</out-block>
+<h3>效率分析</h3>
+<p><strong>(a) <code>schedule(static)</code>。</strong>\(p\) 是 thread 數。每個 thread 拿 \(n/p\) 個連續列，最後一個 thread 拿到最長的那些。它的工作量是全部減去前面 \((p-1)/p\) 的三角形：</p>
+\[ W_\text{max} \approx \frac{n^2}{2}\left[1-\left(\frac{p-1}{p}\right)^2\right] = \frac{n^2}{2}\cdot\frac{2p-1}{p^2} \]
+<p>平行時間由它決定，所以 speedup 是</p>
+\[ S \approx \frac{n^2/2}{W_\text{max}} = \frac{p^2}{2p-1}, \qquad p=4:\ S\approx\frac{16}{7}\approx2.29,\quad E\approx57\% \]
+<p>實測 2.37，和推導接近。\(p\) 很大時 \(S\approx p/2\)，<strong>也就是不管加多少核心，效率都只剩一半左右</strong>。優點是沒有領取成本，而且每個 thread 寫連續的記憶體。</p>
+<p><strong>(b) <code>schedule(static, 1)</code>。</strong>每 \(p\) 列為一組，組內最長和最短只差 \(p-1\) 個元素。共 \(n/p\) 組，最大與最小工作量的差約 \((p-1)\dfrac{n}{p}<n\)，相對於總量 \(n^2/2\) 可以忽略，所以 \(S\approx p\)。分配在事前決定，沒有執行期成本，<strong>是這題最好的選擇</strong>。每列結尾附近可能和下一列有少量 false sharing，因為相鄰列由不同 thread 寫；列很長時影響很小。</p>
+<p><strong>(c) <code>schedule(dynamic, 1)</code>。</strong>誰有空誰拿下一列，負載同樣很平均，\(S\) 接近 \(p\)。代價是每列都要存取一次共用的計數器，共 \(n\) 次。<code>calc</code> 很花時間時可以忽略；如果 <code>calc</code> 只有幾個指令、前面的列又很短，成本就明顯。工作量無法事先預測時（例如 Mandelbrot），才真正需要它。</p>
+<div class="scroll"><table class="stack"><thead><tr><th>方案</th><th>負載平衡</th><th>分配成本</th><th>結論</th></tr></thead><tbody><tr><td>(a) static</td><td>差，最後一個 thread 最慢</td><td>最低</td><td>不適合三角形迴圈</td></tr><tr><td>(b) static,1</td><td>好</td><td>最低</td><td>工作量有規律時的首選</td></tr><tr><td>(c) dynamic,1</td><td>好，能適應任何形狀</td><td>每列一次</td><td>工作量不可預測時使用</td></tr></tbody></table></div>
+<h3>Python 版本</h3>
+<p>PyOMP 0.6.0 可以寫 (a) 和 (b)，(c) 不支援，動態分配請參考 <a href="#l4-schedule">Lecture 4</a> 的 multiprocessing 範例。</p>
+<code-block src="tri.py" title="PyOMP：(a) 與 (b)"></code-block>
+<out-block note="PyOMP 0.6.0，與序列結果逐格比較。">block True
+cyclic True</out-block>
+<h3>變化題</h3>
+<details><summary>Q3-A. n = 8、p = 4，每個元素花 1 個單位時間。算出 (a) 與 (b) 的總時間和 speedup。</summary><p>各列的工作量是 1 到 8，總和 36。(a) 每人兩列：3、7、11、15，最大值 15，\(S=36/15=2.4\)。(b) 輪流：\(1+5=6\)、\(2+6=8\)、\(3+7=10\)、\(4+8=12\)，最大值 12，\(S=36/12=3\)。\(n\) 很小時，cyclic 的不平均仍然明顯，公式 \(S\approx p\) 只在 \(n\gg p\) 時成立。</p></details>
+<details><summary>Q3-B. 內層改成 for (j = i; j &lt; n; j++)（上三角）。schedule(static) 會變好嗎？可以用 collapse(2) 嗎？</summary><p>不會變好，只是方向反過來，變成第一個 thread 最慢，speedup 公式相同。至於 <code>collapse(2)</code>，傳統上要求內層範圍不能依賴外層變數（矩形迴圈）；OpenMP 5.0 起允許這類非矩形迴圈，但要看編譯器支援。用 <code>schedule(static,1)</code> 最單純。值得注意的是，guided 在這裡也不理想：第一塊最大，而最重的列剛好在最前面。</p></details>
+</section>

@@ -1,0 +1,214 @@
+<section class="view" id="l2" data-title="Lecture 2 Linux 與開發工具">
+<header class="chap"><h1>Lecture 2：把程式編譯好，送上超級電腦</h1>
+<p class="lead">目標是三件事：讀得懂、寫得出、改得對。工具有四個：GCC、Makefile、shell script、PBS script。</p></header>
+
+<p>Lecture 1 估出了程式該有多快，但超級電腦上沒有「執行」按鈕。你透過網路登入一台共用的機器，把原始碼編譯成執行檔，寫一份腳本說明需要多少核心、多久時間，然後排隊等系統執行。這一講的每個工具都對應這條路上的一段。</p>
+<flow cap="從原始碼到結果的整條路。GCC 負責翻譯，Makefile 記住翻譯步驟，shell script 把指令串起來，PBS 決定何時在哪台機器上跑。">
+原始碼 :: main.c、utils.c
+> gcc / make
+執行檔 :: ./pi
+> qsub job.pbs
+排隊 :: PBS 等資源空出來
+> 分配到 node
+執行 :: compute node 上跑
+> 寫檔
+結果 :: pi_omp.o12345
+</flow>
+<p>為什麼幾乎都在 Linux 上做？它可以自由修改和裁剪，沒有圖形介面也能遠端操作，HPC 需要的編譯器與函式庫也都以它為主。講義引用的 TOP500 統計顯示，榜上系統的作業系統家族都是 Linux。知道這個結論就夠了，歷史細節不是重點。</p>
+
+<h2 id="l2-gcc">GCC 的四個階段</h2>
+<terms>
+編譯（compile） | 把人寫的程式翻譯成電腦能執行的檔案，像把中文食譜翻成機器人看得懂的步驟。
+機器碼（machine code） | CPU 直接執行的 0 和 1。
+組合語言（assembly） | 機器碼的文字版，一行對應一個動作，例如 <code>addsd</code> 是把兩個小數相加。
+標頭檔（header，.h） | 只寫「有哪些函式可以用」的清單，像餐廳菜單，上面沒有做法。
+函式庫（library） | 別人寫好、可以直接拿來用的函式集合，例如數學函式庫裡的 <code>sqrt</code>。
+連結（linking） | 把分開翻譯的零件和函式庫組裝成一個可執行的檔案。
+</terms>
+<p>CPU 只看得懂機器碼。<code>gcc main.c -o main</code> 看起來是一個動作，其實依序做了四件事，<strong>每一步的輸出是下一步的輸入</strong>。</p>
+<flow cap="想停在某一階段，就加上對應的選項：-E、-S、-c。什麼都不加就一路做到底。">
+1. Preprocessing :: 展開 #include、#define，刪除註解；.c 變 .i
+> gcc -E
+2. Compilation :: 檢查語法，翻成組合語言；.i 變 .s
+> gcc -S
+3. Assembly :: 組合語言翻成機器碼；.s 變 .o
+> gcc -c
+4. Linking :: 把多個 .o 和函式庫接成執行檔
+</flow>
+<p>用一支分成兩個檔案的程式實際看看。<code>main.c</code> 呼叫 <code>estimate_pi</code>，但它的內容在 <code>utils.c</code>，<code>utils.h</code> 只宣告「有這個函式」。</p>
+<div class="codes"><code-block src="proj/main.c" title="main.c"></code-block><code-block src="proj/utils.c" title="utils.c"></code-block></div>
+<p>編譯 <code>main.c</code> 時，編譯器看不到 <code>estimate_pi</code> 的內容，只能在 <code>main.o</code> 裡留一個空格，寫著「這裡要跳到 estimate_pi，位址待填」。<strong>填空格是 linker 的工作。</strong>如果連結時忘了給 <code>utils.o</code>，空格就填不起來：</p>
+<out-block note="gcc 13.3.0。訊息來自 ld，也就是 linker，表示語法沒有錯，是缺了 .o 或函式庫。">$ gcc main.o -o x
+/usr/bin/ld: main.o: in function `main':
+main.c:(.text.startup+0xe): undefined reference to `estimate_pi'
+collect2: error: ld returned 1 exit status</out-block>
+<p>看到 <code>undefined reference</code>，就檢查連結階段：少了檔案，或少了 <code>-l</code>。用到 <code>sqrt</code> 卻忘了 <code>-lm</code> 是最常見的例子。看到 <code>error: expected ';'</code> 這類帶行號的訊息，才是編譯階段的語法問題。</p>
+<aside class="fix"><h3>講義寫法與修正</h3><p>L2 Linux 第 13 頁說 compiler 產生的 assembly 是 platform-independent。實際上組合語言依指令集架構而定：x86 的加法是 <code>addsd</code>，ARM 是 <code>fadd</code>，兩邊的 <code>.s</code> 不能互換。跨平台的是 C 原始碼。</p></aside>
+
+<h3>常用選項</h3>
+<p>選項多半屬於四類，記住每類解決什麼問題，比背清單有用。</p>
+<div class="scroll"><table class="stack"><thead><tr><th>用途</th><th>選項</th><th>說明</th></tr></thead><tbody>
+<tr><td>找檔案</td><td><code>-I路徑</code>、<code>-L路徑</code></td><td>大寫 I 找標頭檔，大寫 L 找函式庫</td></tr>
+<tr><td>連結函式庫</td><td><code>-lm</code></td><td>小寫 l 加名稱，<code>-lm</code> 會找 <code>libm</code></td></tr>
+<tr><td>最佳化</td><td><code>-O0</code> 到 <code>-O3</code>、<code>-Ofast</code></td><td>預設 <code>-O0</code>。<code>-Ofast</code> 可能改變浮點結果</td></tr>
+<tr><td>檢查</td><td><code>-Wall</code>、<code>-Wextra</code>、<code>-Werror</code></td><td>開啟警告；把警告當成錯誤</td></tr>
+<tr><td>OpenMP</td><td><code>-fopenmp</code></td><td>編譯和連結都要加；漏掉時 <code>#pragma omp</code> 會被忽略</td></tr></tbody></table></div>
+<p>最後一列特別危險。漏了 <code>-fopenmp</code>，程式若沒有呼叫 <code>omp_</code> 函式，仍然能編譯，答案也對，<strong>只是從頭到尾只用一個 thread</strong>。量 speedup 永遠是 1 的時候，先檢查這裡。</p>
+
+<h2 id="l2-make">Makefile：只重做需要重做的</h2>
+<p>兩個檔案可以手打指令，兩百個檔案就不行。每次全部重編又太慢，只改一個檔，其他的 <code>.o</code> 明明還能用。Make 解決的就是這件事：<strong>你描述檔案之間誰依賴誰，它比較修改時間，只重建過期的部分</strong>。就像改了蛋糕的糖霜，只要重抹糖霜，不用重烤蛋糕。</p>
+<h3>一條規則的樣子</h3>
+<terms>
+Target（目標） | 你想得到的東西，通常是一個檔案，例如執行檔 <code>pi</code>。
+Prerequisite（依賴） | 做出目標之前必須先有的東西，例如 <code>main.o</code>。
+Recipe（配方） | 實際執行的指令，也就是怎麼做。
+</terms>
+<figure class="fx"><div class="bxs"><div class="bx"><b>target: prerequisites</b><code>pi: main.o utils.o</code><br>想得到什麼，需要先有什麼</div><div class="bx"><b>recipe</b><code>[Tab]gcc -o pi main.o utils.o</code><br>怎麼做。每行開頭必須是 Tab 字元</div></div></figure>
+<p>規則串起來就是一張依賴圖。Make 從你要的 target 往下走，走到底再一路做回來。</p>
+<figure class="fx"><svg class="fig" viewBox="0 0 460 225" role="img" aria-label="Makefile 依賴圖">
+<g fill="none" stroke="var(--gray)" stroke-width="1.6"><path d="M230 38V62M205 92L125 118M255 92L335 118M105 150L75 178M140 150L215 178M320 150L245 178M350 150L385 178"/></g>
+<g fill="var(--bg)" stroke="var(--ink)" stroke-width="1.6"><rect x="190" y="8" width="80" height="30" rx="6"/><rect x="190" y="62" width="80" height="30" rx="6"/><rect x="75" y="118" width="90" height="32" rx="6"/><rect x="20" y="178" width="90" height="32" rx="6"/><rect x="185" y="178" width="90" height="32" rx="6"/></g>
+<g fill="color-mix(in srgb,var(--t1) 25%,var(--bg))" stroke="var(--t1)" stroke-width="2"><rect x="295" y="118" width="90" height="32" rx="6"/><rect x="345" y="178" width="90" height="32" rx="6"/><rect x="190" y="62" width="80" height="30" rx="6"/></g>
+<g text-anchor="middle"><text x="230" y="28">all</text><text x="230" y="82">pi</text><text x="120" y="139">main.o</text><text x="340" y="139">utils.o</text><text x="65" y="199">main.c</text><text x="230" y="199">utils.h</text><text x="390" y="199">utils.c</text></g></svg>
+<figcaption>修改 utils.c 之後，橘色的路徑過期：utils.o 比 utils.c 舊，要重編；pi 比 utils.o 舊，要重連結。main.o 不受影響。</figcaption></figure>
+<code-block src="proj/Makefile" title="完整 Makefile，逐行註解"></code-block>
+<out-block note="GNU Make 實際執行。第一次全部編譯；第二次什麼都不做；修改 utils.c 後只重編一個檔，再重新連結。">$ make
+gcc -Wall -O2 -fopenmp -c main.c -o main.o
+gcc -Wall -O2 -fopenmp -c utils.c -o utils.o
+gcc -Wall -O2 -fopenmp -o pi main.o utils.o
+$ make
+make: Nothing to be done for 'all'.
+$ touch utils.c; make
+gcc -Wall -O2 -fopenmp -c utils.c -o utils.o
+gcc -Wall -O2 -fopenmp -o pi main.o utils.o</out-block>
+<p>第 15 行的 <code>$@</code> 是 target，<code>$^</code> 是全部 prerequisites，所以展開成 <code>-o pi main.o utils.o</code>。第 19 行的 <code>$&lt;</code> 只取第一個 prerequisite，因為 <code>utils.h</code> 不該傳給編譯器。<code>%.o: %.c</code> 是 pattern rule，一條規則涵蓋所有 <code>.c</code>。</p>
+<p><code>.PHONY</code> 告訴 make，<code>all</code> 和 <code>clean</code> 只是動作名稱，不是檔案。少了它，如果資料夾裡剛好有個檔案叫 <code>clean</code>，make 會認為它已經存在而且沒有依賴，<code>make clean</code> 就什麼都不做。</p>
+
+<h3>=、:=、?=、+= 的差別</h3>
+<p>關鍵在於「什麼時候去看右邊的變數」。<code>=</code> 記住的是配方，<strong>用到時才展開</strong>；<code>:=</code> <strong>當場算好</strong>，之後不再變。好比問朋友「晚餐吃什麼」：<code>=</code> 是到了晚上才問，<code>:=</code> 是現在就問好寫下來。</p>
+<code-block src="proj/assign.mk" title="assign.mk"></code-block>
+<out-block note="第二次執行時，環境變數已有 LEVEL，所以 ?= 不生效。">$ make -f assign.mk
+LAZY  = hello new
+NOW   = hello old
+FLAGS = -Wall -O2
+$ LEVEL=O3 make -f assign.mk
+FLAGS = -Wall -O3</out-block>
+<lanes cap="LAZY 到最後印出來時才查 NAME，看到的是 new；NOW 在第 3 行就定案，停在 old。">
+NAME | 0:3:old 1:5:new
+LAZY~= | n:7:只記住~$(NAME)~這個寫法 1:1:展開→new
+NOW~:= | _:2: 0:1:展開→old 0:5:old，不再改變
+</lanes>
+<p><code>?=</code> 是「沒人設定過才設」，適合當預設值；<code>+=</code> 是接在後面。平常固定的值用 <code>:=</code> 比較好預測。</p>
+
+<h3>改錯</h3>
+<p>把 recipe 的 Tab 換成四個空格，是最經典的錯誤：</p>
+<out-block>bad.mk:15: *** missing separator.  Stop.</out-block>
+<p>看到 <code>missing separator</code>，就去檢查那一行的開頭是不是 Tab。編輯器常會自動把 Tab 轉成空格。</p>
+<aside class="fix"><h3>講義寫法與修正</h3><p>L2 Linux 第 19 頁的搜尋順序寫成 GNUmakefile、Makefile、Makefile。實測三個檔案同時存在時，make 依序選用 <code>GNUmakefile</code>、<code>makefile</code>、<code>Makefile</code>。習慣上用大寫 <code>Makefile</code>，因為它在 <code>ls</code> 裡會排在前面。</p>
+<p>第 22 頁說「沒有 prerequisites 的 target 會直接執行」，要加一個條件：檔案不存在，或宣告為 <code>.PHONY</code>。檔案已存在時會被視為最新，不執行。</p></aside>
+
+<h2 id="l2-shell">Shell script：把指令存成檔案</h2>
+<p><strong>Shell</strong> 是讀取你輸入的指令、再請作業系統執行的程式，也就是終端機視窗裡跟你對話的那一位。最常見的一種叫 <strong>bash</strong>。把一連串指令寫進檔案，就能重複執行，這正是量 <a href="#l1-gustafson">strong scaling</a>（題目不變，看加核心能多快）需要的：同一支程式用 1、2、4 個 thread 各跑一次，記下時間。</p>
+<code-block src="proj/scaling.sh" title="scaling.sh"></code-block>
+<out-block note="bash 實際執行，4 個虛擬核心。最後一次故意給不存在的檔案。">$ chmod +x scaling.sh
+$ ./scaling.sh
+p=1  149 ms
+p=2  75 ms
+p=4  40 ms
+$ ./scaling.sh ./nothing; echo "exit status: $?"
+找不到可執行檔：./nothing
+exit status: 1</out-block>
+<p>逐行看重點。第 1 行的 <code>#!</code> 叫 <strong>shebang</strong>，指定由誰來解讀這個檔案；真正讓檔案可以執行的是 <code>chmod +x</code>，兩件事不同。第 4 行 <code>${1:-./pi}</code> 是「第一個參數，沒有就用 <code>./pi</code>」。<code>$( )</code> 會執行裡面的指令，並用它的輸出取代。<code>&gt;&amp;2</code> 把錯誤訊息送到標準錯誤，<code>exit 1</code> 用非零的狀態碼告訴呼叫者失敗了。<code>tee -a</code> 同時印在螢幕並附加到檔案。</p>
+<p>每個指令結束都會留下一個<strong>結束狀態</strong>（exit status），存在 <code>$?</code>：<strong>0 是成功，其他是失敗</strong>。這跟多數語言「0 是假」相反，<code>if</code> 看的就是這個值。</p>
+
+<h3>引號決定參數怎麼切</h3>
+<p>Shell 展開變數之後，會在空白處把字串切開。檔名含有空格時，不加引號就會變成兩個參數。</p>
+<code-block src="proj/args.sh" title="args.sh"></code-block>
+<cells cap="執行 ./args.sh &quot;my file.txt&quot; b。三種寫法傳出去的參數個數不同；要把參數原封不動交給下一個指令，用 &quot;$@&quot;。">
+"$@" | 0:my~file.txt 1:b
+"$*" | 2:my~file.txt~b
+$@ | 0:my 0:file.txt 1:b
+</cells>
+<p>講義第 45 頁列出 <code>$@</code> 是分開、<code>$*</code> 是合併。這個差別只在加了雙引號時存在，不加引號時兩者相同，都會再被切一次。</p>
+
+<h3>( ) 和 (( ))</h3>
+<p>一對小括號會開一個<strong>子 shell</strong>（subshell），像影印一份環境拿去改，改完就丟。兩對小括號是整數運算。</p>
+<div class="bxs"><div class="bx"><b><code>(x=2; cd /tmp)</code></b><div class="in hl">子 shell：x 變成 2，位置變成 /tmp</div>結束後，原本的 shell 裡 x 和位置都沒變。</div><div class="bx"><b><code>((y = x + 5))</code></b><div class="in hl">在目前的 shell 裡直接計算</div>變數前不用寫 <code>$</code>。結果是 0 時，exit status 是 1。</div></div>
+<p>最後那句話會咬人。腳本開了 <code>set -e</code>（失敗就停止）時，<code>((k = 0))</code> 會讓整支腳本無聲結束，實測確實如此。所以 <code>scaling.sh</code> 用的是 <code>ms=$(( ... ))</code>，它是一般的指定，不會被當成失敗。</p>
+
+<h3>改錯</h3>
+<div class="codes"><code-block src="proj/buggy.sh" title="錯誤版" mark="2,4,7"></code-block><code-block src="proj/fixed.sh" title="正確版" mark="2,4,7"></code-block></div>
+<out-block note="在 /tmp/w/c2/proj 執行。">錯誤版  buggy.sh: line 2: count: command not found
+        buggy.sh: line 4: [: =: unary operator expected
+        目前在 /tmp/w/c2/proj
+正確版  count=3, 目前在 /tmp</out-block>
+<p>第 2 行的 <code>=</code> 兩邊不能有空格，否則 shell 以為要執行叫 <code>count</code> 的指令。第 4 行的 <code>name</code> 是空字串，不加引號就整個消失，剩下 <code>[ = "yes" ]</code>。第 7 行在子 shell 裡換目錄，出來就失效了。</p>
+<h3>字串與條件</h3>
+<p>整理檔名時最常用到<strong>參數展開</strong>（parameter expansion），也就是取出變數時順便修剪它的內容。例如把 <code>result.txt</code> 變成 <code>result</code>。記法是：<code>#</code> 從前面刪，<code>%</code> 從後面刪；符號寫兩次就刪最長的一段。</p>
+<div class="scroll"><table class="stack"><thead><tr><th>寫法</th><th>結果</th><th>用途</th></tr></thead><tbody>
+<tr><td><code>f=/home/user/a.tar.gz</code></td><td></td><td>以下都用這個變數</td></tr>
+<tr><td><code>${f##*/}</code></td><td><code>a.tar.gz</code></td><td>刪到最後一個 <code>/</code>，留下檔名</td></tr>
+<tr><td><code>${f%/*}</code></td><td><code>/home/user</code></td><td>留下資料夾</td></tr>
+<tr><td><code>${f%.gz}</code></td><td><code>/home/user/a.tar</code></td><td>去掉副檔名</td></tr>
+<tr><td><code>${#f}</code></td><td><code>19</code></td><td>字串長度</td></tr>
+<tr><td><code>${x:-預設}</code></td><td><code>預設</code></td><td><code>x</code> 空或未設時的替代值，不改變 <code>x</code></td></tr></tbody></table></div>
+<p>比較時，數字用 <code>-eq -ne -gt -lt -ge -le</code>，字串用 <code>=</code>、<code>!=</code>、<code>-z</code>（空）、<code>-n</code>（非空），檔案用 <code>-f</code>、<code>-d</code>、<code>-e</code>、<code>-x</code>。在 <code>[ ]</code> 裡寫 <code>&gt;</code> 會變成重新導向，建立一個檔案，所以用 <code>[[ ]]</code> 比較安全。</p>
+
+<h2 id="l2-pbs">PBS：排隊使用超級電腦</h2>
+<terms>
+排程系統（scheduler） | 決定誰的工作先跑、跑在哪台機器，像餐廳的候位系統。PBS 是其中一種。
+Job（工作） | 你交出去的一次執行，內容寫在腳本裡。
+Queue（佇列） | 排隊的隊伍。不同佇列可能有不同的時間或資源限制。
+Walltime（執行時限） | 牆上時鐘走過的時間，也就是這份工作最多可以占用多久。
+Chunk（資源份） | 一份打包好的資源，例如 8 個核心加 16 GB 記憶體。
+</terms>
+<p>幾百個人共用一套機器，如果大家登入後直接開跑，誰都跑不快。登入節點（login node）只給你編輯和編譯，真正的計算要交給排程系統 PBS。你說明需要多少資源，它找到空位後才執行。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>Login node</b><div class="in">編輯、編譯、<code>qsub</code></div>大家共用，<strong>不要在這裡跑大程式</strong></div><div class="bx"><b>PBS 佇列</b><div class="in hl">job 101　執行中</div><div class="in">job 102　你的，等待中</div><div class="in">job 103　等待中</div></div><div class="bx"><b>Compute nodes</b><div class="cc"><i class="c0">node 1</i><i class="c0">node 2</i><i class="cn">node 3</i></div>job 執行時，分到的資源保留給它</div></div><figcaption>ASPIRE 2A 的 CPU node 有兩顆 AMD EPYC 7713，共 128 核心（講義寫 128 codes，應為 cores）。</figcaption></figure>
+<code-block src="proj/job.pbs" title="job.pbs：1 個 node、16 核心跑 OpenMP"></code-block>
+<p class="note">依講義語法撰寫，未在 ASPIRE 2A 上測試；只用 <code>bash -n</code> 檢查過 shell 語法。project 名稱與 queue 請以自己的帳號為準。</p>
+<p><code>#PBS</code> 開頭的行對 bash 是註解，對 PBS 是資源需求，所以必須寫在第一個指令之前。<code>-N</code> 是工作名稱，<code>-q</code> 是佇列，<code>-P</code> 是扣點數的 project，<code>-j oe</code> 把錯誤和一般輸出合併到同一個檔。Job 開始時位於家目錄，第 9 行才會回到你提交時的資料夾。</p>
+<h3>select 怎麼讀</h3>
+<p><code>select=2:ncpus=8:mpiprocs=4:mem=16gb</code> 的意思是「給我 2 份，每份 8 核心、4 個 MPI process、16 GB」。後面的數字都是<strong>每份</strong>的量，不是總量。像點「兩份套餐，每份一個漢堡、一杯飲料」。</p>
+<div class="bxs"><div class="bx"><b>chunk 1</b><div class="cc"><i class="c0">P0</i><i class="c1">P1</i><i class="c2">P2</i><i class="c3">P3</i></div>8 cores，16 GB</div><div class="bx"><b>chunk 2</b><div class="cc"><i class="c0">P4</i><i class="c1">P5</i><i class="c2">P6</i><i class="c3">P7</i></div>8 cores，16 GB</div></div>
+<p>總共 16 核心、8 個 process、32 GB，每個 process 平均可以用 2 個 OpenMP thread。講義把 select 後的數字寫成「# of nodes」，嚴格說它是 chunk 數；兩個 chunk 可能被放在同一個 node 上，除非另外指定 <code>place=scatter</code>。</p>
+<p><code>walltime</code> 是上限，超過就會被強制結束。估得太短會白跑，估得太長則不容易插進空檔，排隊比較久。常用指令只有三個：<code>qsub job.pbs</code> 提交，<code>qstat</code> 看狀態，<code>qdel 編號</code> 取消。需要除錯時用 <code>qsub -I</code> 取得互動式的 compute node，結束記得 <code>exit</code>。</p>
+<h3>改錯</h3>
+<div class="codes"><div class="code"><header><span>錯誤版</span></header><pre tabindex="0"><code><span class="ln">#!/bin/bash
+</span><span class="ln">#PBS -N pi_omp
+</span><span class="ln">cd $PBS_O_WORKDIR
+</span><span class="ln mk">#PBS -l select=1:ncpus=4:mem=8gb
+</span><span class="ln mk">export OMP_NUM_THREADS=16
+</span><span class="ln">./pi
+</span></code></pre></div></div>
+<p>第 4 行放在第一個指令之後，PBS 不再讀取，資源變成預設值。第 5 行開了 16 個 thread，卻只申請 4 個核心，threads 互相搶核心，比用 4 個還慢。改法是把 <code>#PBS</code> 都移到最上面，並讓 thread 數等於 <code>ncpus</code>。</p>
+<h3>Environment modules</h3>
+<p>同一台機器裝了很多版本的編譯器。<code>module load</code> 不是安裝軟體，而是修改<strong>環境變數</strong>（environment variable，shell 記住、會傳給每個程式的設定值）。<code>PATH</code> 記錄去哪些資料夾找程式，<code>LD_LIBRARY_PATH</code> 記錄去哪裡找函式庫。改了它們，shell 就會找到你要的版本。<code>module avail</code> 看有哪些，<code>module list</code> 看目前載入哪些。腳本裡也要寫，因為 job 執行時是新的 shell。</p>
+
+<h2 id="l2-traps">常見陷阱</h2>
+<p>這一講的錯誤大多是「一個字元」的問題，而且訊息常常不直接。</p>
+<ul><li><strong>從投影片複製程式碼。</strong>講義的引號是 <code>“ ”</code>，減號是 <code>–</code>，shell 不認得。要自己改成 <code>"</code> 和 <code>-</code>。</li>
+<li><strong>第 33 頁的 <code>tr [a-z] [A-Z]</code>。</strong>沒加引號時，如果資料夾裡有單一字母的檔名，會先被展開。要寫 <code>tr 'a-z' 'A-Z'</code>。</li>
+<li><strong>第 47 頁的 until 範例。</strong><code>until</code> 在條件為假時才繼續。接在前面的 <code>while</code> 後面，<code>counter</code> 已是 0，<code>0 -le 10</code> 為真，迴圈一次也不會跑；如果 <code>counter</code> 從 11 開始遞增，則永遠停不下來。</li>
+<li><strong>第 35 頁的 <code>$answer = Y</code>。</strong>那是判斷式的片段，不是指定。指定要寫 <code>answer=Y</code>。</li></ul>
+
+<h2 id="l2-practice">練習題</h2>
+<p>推測的考法是給一段 script 或 Makefile，問輸出或找錯。</p>
+<details><summary>1. 下列訊息各發生在 GCC 的哪個階段？(a) fatal error: utils.h: No such file (b) expected ';' before 'return' (c) undefined reference to 'sqrt'</summary><p>(a) preprocessing，找不到要插入的標頭檔，檢查 <code>-I</code>。(b) compilation，語法錯誤。(c) linking，加上 <code>-lm</code>。</p></details>
+<details><summary>2. 用本章的 Makefile。全部編譯完後修改 utils.h，再執行 make，會執行哪些指令？</summary><p>兩個 <code>.o</code> 都依賴 <code>utils.h</code>，所以 <code>main.o</code> 和 <code>utils.o</code> 都重編，再重新連結，共三個指令。如果規則寫成 <code>%.o: %.c</code> 而漏掉 <code>utils.h</code>，make 會說沒有事要做，留下過期的執行檔。</p></details>
+<details><summary>3. A = 1、B := $(A)、C = $(A)、A = 2，此時 $(B) 和 $(C) 各是多少？</summary><p><code>B</code> 是 1，當場算好。<code>C</code> 是 2，用到時才展開。</p></details>
+<details><summary>4. 下面的腳本會印出什麼？ x=1; (x=5; echo $x); echo $x; ((x++)); echo $x</summary><p>依序是 5、1、2。子 shell 裡的修改不會影響外面，<code>((x++))</code> 則在目前的 shell 執行。</p></details>
+<details><summary>5. 寫一份 PBS script：2 個 node，每個 node 4 個 MPI process，每個 process 8 個 OpenMP thread，跑 30 分鐘。</summary>
+<p>每個 node 需要 \(4\times8=32\) 個核心。</p>
+<div class="code"><header><span>參考解答，未在 ASPIRE 2A 上測試</span></header><pre tabindex="0"><code><span class="ln">#!/bin/bash
+</span><span class="ln">#PBS -N hybrid
+</span><span class="ln">#PBS -q normal
+</span><span class="ln">#PBS -P personal
+</span><span class="ln">#PBS -l select=2:ncpus=32:mpiprocs=4:ompthreads=8:mem=64gb
+</span><span class="ln">#PBS -l place=scatter
+</span><span class="ln">#PBS -l walltime=00:30:00
+</span><span class="ln">#PBS -j oe
+</span><span class="ln">cd "$PBS_O_WORKDIR" || exit 1
+</span><span class="ln">export OMP_NUM_THREADS=8
+</span><span class="ln">mpirun ./hybrid
+</span></code></pre></div><p>總共 64 核心、8 個 process。記憶體 64 GB 是示意值。<code>ompthreads</code> 與 <code>place</code> 是 PBS 的語法，講義沒有列出。</p></details>
+</section>

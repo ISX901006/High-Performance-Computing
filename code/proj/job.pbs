@@ -1,0 +1,15 @@
+#!/bin/bash
+#PBS -N pi_omp
+#PBS -q normal
+#PBS -P personal
+#PBS -l select=1:ncpus=16:mem=8gb
+#PBS -l walltime=00:10:00
+#PBS -j oe
+
+cd "$PBS_O_WORKDIR" || exit 1
+export OMP_NUM_THREADS=16
+export OMP_PROC_BIND=close
+export OMP_PLACES=cores
+
+make
+./pi

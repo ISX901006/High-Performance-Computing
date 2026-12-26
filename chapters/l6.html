@@ -1,0 +1,474 @@
+<section class="view" id="l6" data-title="Lecture 6 資料切分">
+<header class="chap"><h1>Lecture 6：資料怎麼切</h1>
+<p class="lead">每個處理器要一樣忙，彼此又要少講話。這兩個目標常常互相拉扯，切法就是在中間找平衡。</p></header>
+<p>Lecture 4 和 5 用 <code>schedule</code> 決定哪個 thread 做哪些迭代。那時資料都在共用記憶體裡，分錯了頂多變慢。現在把視角拉高一層：資料可能放在不同的機器上，誰拿哪一塊，會直接決定要傳多少東西。Q3 的三角形迴圈已經讓你看過負載平衡（load balancing），這一講再加入另一半：通訊（communication）。</p>
+<div class="bxs"><div class="bx"><b>切得平均，但太碎</b><cells>
+~ | 0:0 1:1 2:2 3:3 0:4 1:5 2:6 3:7
+</cells>負載完美平衡。但如果每個元素都要看左右鄰居，每一步都要跟別人要資料。</div>
+<div class="bx"><b>切得完整，但不平均</b><cells>
+~ | 0:0 0:1 0:2 0:3 0:4 1:5 2:6 3:7
+</cells>通訊很少，只有三個交界。但 P0 要做五份工作，其他人在等它。</div>
+<div class="bx"><b>兩者兼顧</b><cells>
+~ | 0:0 0:1 1:2 1:3 2:4 2:5 3:6 3:7
+</cells>每人兩份，同樣只有三個交界。資料規則時很容易做到，不規則時就要靠後面的圖切分。</div></div>
+
+<terms>
+資料切分（partitioning） | 決定哪個處理器負責哪一塊資料，像把一本書分章給不同人翻譯。
+負載平衡（load balancing） | 每個人的工作量差不多，沒有人閒著等別人。
+通訊（communication） | 處理器之間互相傳資料，要花時間。
+Locality（區域性） | 要用的資料就在手邊，不必向別人要。
+</terms>
+<h2 id="l6-cost">切資料也要付錢</h2>
+<p class="ctx"><strong>情境。</strong>你有一億個數字要加總，手上有四台電腦，但所有數字都在第一台。分給別人一起加，看起來會快四倍，可是<strong>把資料寄過去也要時間，真的划算嗎？</strong></p>
+<p>先看最簡單的例子：把 \(n\) 個數字加起來。一開始全部的數字都在主行程（master）P0 手上，它把資料<strong>分散</strong>（scatter）給大家，各自加總，最後再<strong>彙整</strong>（reduce）成一個答案。</p>
+<flow cap="講義第 4 頁的流程。只有中間那一步真的變快。">
+P0 有全部 n 個數 :: 其他人什麼都沒有
+> scatter
+每人 n/p 個數 :: 搬運量約 n
+> 各自計算
+每人一個部分和 :: 時間約 n/p
+> reduce
+P0 得到總和 :: 每人只交出一個數
+</flow>
+<p>令每次加法花 \(t_a\) 秒，每搬一個數花 \(t_w\) 秒，忽略 latency。P0 自己的那份不用搬，所以</p>
+\[ T(p) \approx \underbrace{\frac{p-1}{p}\,n\,t_w}_{\text{scatter}} + \underbrace{\frac{n}{p}\,t_a}_{\text{計算}}, \qquad T(1) = n\,t_a \]
+<p>計算量除以 \(p\)，搬運量卻隨 \(p\) 增加而趨近 \(n\)。讓 \(p\to\infty\)，\(T\to n\,t_w\)，所以 <strong>speedup 的上限是 \(t_a/t_w\)，跟處理器數量無關</strong>。</p>
+<p><strong>例。</strong>\(n=10^8\) 個 <code>double</code>，共 \(0.8\ \text{GB}\)。加法速度 \(1\ \text{GFLOPS}\)，網路 \(12.5\ \text{GB/s}\)，\(p=4\)：</p>
+\[ \begin{aligned} T(1) &= \frac{10^8\ \text{flops}}{10^9\ \text{flops/s}} = 100\ \text{ms} \\ T_\text{scatter} &= \frac{\tfrac34\times0.8\ \text{GB}}{12.5\ \text{GB/s}} = 48\ \text{ms}, \qquad T_\text{calc} = \frac{100\ \text{ms}}{4} = 25\ \text{ms} \\ S(4) &= \frac{100}{48+25} \approx 1.37, \qquad S(\infty) = \frac{100}{64} \approx 1.56 \end{aligned} \]
+<lanes axis="毫秒，往右。依上面的假設計算，非實測" cap="四個處理器的時間大多花在等資料。">
+1~核心 | 0:100:加總~100
+4~核心 | w:48:scatter~48 0:25:加總~25 _:27:
+無限多 | w:64:scatter~64 _:36:
+</lanes>
+<p>這就是講義說的 \(O(n)\) 計算配上 \(O(n)\) 通訊。<strong>\(O(n)\)</strong> 的意思是「資料變成兩倍，工作也大約變成兩倍」；計算和通訊一起長大，加再多處理器也甩不掉通訊。它在兩種情況下會改善：資料本來就分散在各處，例如每個 process 自己讀檔案的一段；或是每個元素要做很多計算，讓 \(t_a\) 遠大於 \(t_w\)。</p>
+
+<h3>數值積分為什麼就很划算</h3>
+<p>積分的每個 process 只需要知道 \(a\)、\(b\)、\(n\) 和自己的編號，就能算出自己負責哪一段，完全不用 scatter。</p>
+<cells cap="寬度 (b−a)/p 的四段。每人用自己的編號算出起點，最後只 reduce 一個數。">
+[a,~b] | 0:P0:~a~到~a+s 1:P1:~a+s~到~a+2s 2:P2:~a+2s~到~a+3s 3:P3:~a+3s~到~b
+</cells>
+<p>計算是 \(O(n/p)\)，通訊只有最後的 reduce，用樹狀合併約 \(\log_2 p\) 步。\(n\) 夠大時 speedup 接近 \(p\)。兩個例子的運算都很簡單，差別只在<strong>資料要不要搬</strong>。</p>
+<aside class="fix"><h3>講義寫法與修正</h3>
+<p>第 4 頁的 <code>s = n/p</code> 是整數除法。\(n=14\)、\(p=4\) 時 \(s=3\)，只處理了 12 個，最後兩個數會消失。正確做法是讓前 \(n \bmod p\) 個處理器各多拿一個，見下面的程式。</p>
+<p>第 5 頁用 <code>for (x = low; x &lt; high; x = x + d)</code>，拿浮點數當計數器。0.1 在二進位裡無法精確表示，誤差會累積，有時多跑一圈。下面用 \(f(x)=x\) 示範，正確面積是 0.5。</p></aside>
+<div class="codes"><code-block src="l6/float_loop.c" title="C：浮點數計數器的問題" mark="6"></code-block>
+<code-block src="l6/float_loop.py" title="Python 對照" mark="4"></code-block></div>
+<out-block note="C（gcc 13.3.0 -Wall -O2）與 Python 3.13.18 輸出相同。加 0.1 十次得到 0.9999999999999999，仍小於 1，所以多跑一圈。">float loop: 11 intervals, area = 0.6050
+int loop  : 10 intervals, area = 0.5000</out-block>
+<code-block src="l6/partition.c" title="C：處理除不盡的餘數" mark="6,7,8"></code-block>
+<out-block>P0: [0, 4)  4 elements
+P1: [4, 8)  4 elements
+P2: [8, 11)  3 elements
+P3: [11, 14)  3 elements</out-block>
+<p>最多和最少只差一個元素，這是整數分配能做到的最好結果。</p>
+
+<h2 id="l6-types">Block、cyclic、block-cyclic</h2>
+<p>規則的資料，例如陣列或矩陣，有三種基本切法。把 12 張牌發給 3 個人：<strong>block</strong> 是一次給每人連續 4 張，<strong>cyclic</strong> 是一張一張輪流發，<strong>block-cyclic</strong> 是每次發 2 張、輪流發。用講義的 12 個元素、3 個處理器：</p>
+<cells cap="顏色是擁有者。block-cyclic 的 block size 是 2。">
+Block | 0:0 0:1 0:2 0:3 1:4 1:5 1:6 1:7 2:8 2:9 2:10 2:11
+Cyclic | 0:0 1:1 2:2 0:3 1:4 2:5 0:6 1:7 2:8 0:9 1:10 2:11
+Block-cyclic | 0:0 0:1 1:2 1:3 2:4 2:5 0:6 0:7 1:8 1:9 2:10 2:11
+</cells>
+<p class="ctx"><strong>情境。</strong>程式執行到第 7 個元素時，要知道<strong>它在誰手上</strong>，才知道該跟誰要。不想查表，就需要一條能直接算出主人的公式。</p>
+<p>第 \(i\) 個元素歸誰，可以直接算出來。令 \(b\) 是 block size，\(p\) 是處理器數，\(\lfloor\cdot\rfloor\) 是無條件捨去：</p>
+\[ \text{block: } \left\lfloor \frac{i}{\lceil n/p\rceil} \right\rfloor, \qquad \text{cyclic: } i \bmod p, \qquad \text{block-cyclic: } \left\lfloor \frac{i}{b} \right\rfloor \bmod p \]
+<p>Block 的式子在 \(n\) 能被 \(p\) 整除時最單純；除不盡時，它的分配和前面「前幾個多拿一個」略有不同。Block-cyclic 是一般式：\(b=1\) 就變成 cyclic，\(b=n/p\) 就變成 block。所以三種切法其實是同一個旋鈕的不同位置。它們和 OpenMP 也直接對應：<code>schedule(static)</code>、<code>schedule(static,1)</code>、<code>schedule(static,b)</code>。</p>
+<div class="scroll"><table class="stack"><thead><tr><th>切法</th><th>Locality 與通訊</th><th>負載平衡</th><th>適合</th></tr></thead><tbody>
+<tr><td>Block</td><td>最好，只有邊界要溝通</td><td>工作不均勻時很差</td><td>每個元素工作量相同，且要看鄰居，例如 heat equation</td></tr>
+<tr><td>Cyclic</td><td>最差，左右鄰居都是別人的</td><td>工作量有規律地變化時很好</td><td>元素彼此無關、工作量遞增或遞減，例如 Q3</td></tr>
+<tr><td>Block-cyclic</td><td>中等，由 \(b\) 決定</td><td>中等，由 \(b\) 決定</td><td>兩者都在意，例如矩陣分解</td></tr></tbody></table></div>
+<p class="ctx"><strong>情境。</strong>三個人分 12 份報告，第 1 份 1 頁，第 12 份 12 頁。全部做完的時間，取決於頁數最多的那個人。<strong>三種發法，誰最快？</strong></p>
+<p><strong>例。</strong>12 個元素的工作量依序是 1 到 12，總和 78，3 個處理器。<strong>時間由最忙的人決定</strong>：</p>
+\[ \begin{aligned} \text{block:}\quad & 10,\ 26,\ 42 & S &= 78/42 \approx 1.86 \\ \text{cyclic:}\quad & 22,\ 26,\ 30 & S &= 78/30 = 2.60 \\ \text{block-cyclic:}\quad & 18,\ 26,\ 34 & S &= 78/34 \approx 2.29 \end{aligned} \]
+<p>block-cyclic 的負載介於兩者之間，這是它換取 locality 的代價。</p>
+<figure class="ix" id="ix-part"><h3>互動圖：三種切法</h3>
+<div class="ctl"><label for="dp-n">元素數 \(n\) <output id="dp-no"></output></label><input id="dp-n" type="range" min="8" max="48" value="12">
+<label for="dp-p">處理器數 \(p\) <output id="dp-po"></output></label><input id="dp-p" type="range" min="2" max="8" value="3">
+<label for="dp-b">Block size \(b\) <output id="dp-bo"></output></label><input id="dp-b" type="range" min="1" max="8" value="2">
+<label for="dp-w">每個元素的工作量</label><select id="dp-w"><option value="uni">均勻，都是 1</option><option value="tri" selected>三角形，第 i 個是 i+1</option></select></div>
+<div id="dp-view" style="margin-top:14px"></div><div class="scroll" id="dp-table"></div>
+<figcaption>示意模型，非實測。假設時間只由最忙的處理器決定，不計通訊。「相鄰但不同主人的位置」越多，需要鄰居資料的程式通訊就越多。P4 之後沿用前四個顏色，加上斜線。</figcaption></figure>
+<p>試三件事。把工作量改成均勻，三種切法的 speedup 就幾乎一樣，這時選通訊最少的 block。把 \(b\) 從 1 拉到 8，看 block-cyclic 從 cyclic 逐漸變成 block。再把 \(n\) 拉大，cyclic 的 speedup 會越來越接近 \(p\)。</p>
+
+<h3>放大來看：矩陣為什麼偏愛 block-cyclic</h3>
+<p><strong>矩陣分解</strong>是把一個大矩陣拆成比較好處理的形式，常用來解聯立方程式。你在線性代數學過的<strong>高斯消去法</strong>就是一種：一次消掉一個未知數。這類方法每一步會處理掉最左邊的一欄和最上面的一列，剩下的工作集中在右下角。這段是講義之外的補充，用來說明 block-cyclic 的用途。</p>
+<div class="bxs"><div class="bx"><b>Block：前面的人很快沒事做</b><cells>
+第~1~步 | 0:0 0:1 1:2 1:3 2:4 2:5 3:6 3:7
+第~3~步 | w:完 w:完 1:2 1:3 2:4 2:5 3:6 3:7
+第~5~步 | w:完 w:完 w:完 w:完 2:4 2:5 3:6 3:7
+第~7~步 | w:完 w:完 w:完 w:完 w:完 w:完 3:6 3:7
+</cells>到第 7 步只剩 P3 在工作。</div>
+<div class="bx"><b>Cyclic：大家一起縮小</b><cells>
+第~1~步 | 0:0 1:1 2:2 3:3 0:4 1:5 2:6 3:7
+第~3~步 | w:完 w:完 2:2 3:3 0:4 1:5 2:6 3:7
+第~5~步 | w:完 w:完 w:完 w:完 0:4 1:5 2:6 3:7
+第~7~步 | w:完 w:完 w:完 w:完 w:完 w:完 2:6 3:7
+</cells>第 5 步仍然四個人都有工作。</div></div>
+<p>實際的線性代數函式庫用 block-cyclic，因為一次處理一小塊才能善用 cache，又保留輪流分配的平衡。</p>
+
+<h2 id="l6-surface">形狀也會影響通訊</h2>
+<p class="ctx"><strong>情境。</strong>四個人合力替一張大方格紙上色，規則是每格要看上下左右的顏色才能決定，所以每塊交界的格子都得問隔壁的人。同樣切成等面積的四份，<strong>切長條還是切方塊，要問的次數比較少？</strong></p>
+<p>這一節是補充，但它會在 <a href="#mpi-apps">MPI 的 halo exchange</a> 再次用到。二維網格上，每一步更新都要看上下左右的鄰居，所以每塊的<strong>周長</strong>決定要傳多少，<strong>面積</strong>決定要算多少。</p>
+<div class="bxs"><div class="bx"><b>切成長條</b><cells>
+~ | 0:0 0:0 0:0 0:0
+~ | 1:1 1:1 1:1 1:1
+~ | 2:2 2:2 2:2 2:2
+~ | 3:3 3:3 3:3 3:3
+</cells>中間的處理器有 2 個鄰居，每次交換 \(2n\) 個值，和 \(p\) 無關。</div>
+<div class="bx"><b>切成方塊</b><cells>
+~ | 0:0 0:0 1:1 1:1
+~ | 0:0 0:0 1:1 1:1
+~ | 2:2 2:2 3:3 3:3
+~ | 2:2 2:2 3:3 3:3
+</cells>\(p\) 夠大時，中間的處理器有 4 個鄰居，每次交換 \(4n/\sqrt p\) 個值，\(p\) 越大越少。</div></div>
+<p><strong>例。</strong>\(n=1000\)、\(p=16\)，每個值 8 bytes。長條交換 \(2\times1000=2000\) 個值，方塊交換 \(4\times250=1000\) 個，少一半。但別忘了 latency。用<a href="#pre-cache">先備知識</a>的 \(T=L+m/B\)，取 \(L=1\ \mu\text{s}\)、\(B=12.5\ \text{GB/s}\)，並假設訊息依序傳送：</p>
+\[ \begin{aligned} T_\text{strip} &= 2\times1\ \mu\text{s} + \frac{16\,000\ \text{B}}{12\,500\ \text{B}/\mu\text{s}} = 3.28\ \mu\text{s} \\ T_\text{block} &= 4\times1\ \mu\text{s} + \frac{8\,000\ \text{B}}{12\,500\ \text{B}/\mu\text{s}} = 4.64\ \mu\text{s} \end{aligned} \]
+<p>方塊傳得少，卻比較慢，因為它要發四則訊息。把 \(n\) 放大到 \(100\,000\)，長條變成 130 μs，方塊是 68 μs，方塊就贏了。<strong>小量看訊息數，大量看總 bytes。</strong></p>
+
+<h2 id="l6-hier">階層式切分</h2>
+<p>公司分工也是一層一層：先把專案分給各部門，部門再分給個人。跨部門開會很麻煩，同部門轉頭就能問。一台超級電腦有好幾層，層與層之間的溝通成本差很多。<strong>階層式切分</strong>（hierarchical partitioning）讓切法跟著硬體走：先粗切給 node，再把每個 node 的那份細切給核心。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>Node 0：元素 0–499</b><div class="cc"><i class="c0">C0<br>0–124</i><i class="c0">C1<br>125–249</i><i class="c0">C2<br>250–374</i><i class="c0">C3<br>375–499</i></div><div class="in">Node 內共用記憶體，核心之間直接讀取</div></div>
+<div class="bx"><b>Node 1：元素 500–999</b><div class="cc"><i class="c1">C0<br>500–624</i><i class="c1">C1<br>625–749</i><i class="c1">C2<br>750–874</i><i class="c1">C3<br>875–999</i></div><div class="in">Node 內共用記憶體，核心之間直接讀取</div></div></div>
+<div class="arrow">兩個 node 之間走網路，只有 499 和 500 的交界需要傳訊息</div>
+<figcaption>粗切（coarse-grain）用 block，把昂貴的網路通訊壓到最少。細切（fine-grain）可以用 cyclic 或 dynamic，因為 node 內溝通便宜，優先顧負載平衡。</figcaption></figure>
+<p>對應到程式就是 MPI 管外層、OpenMP 管內層。如果反過來，外層用 cyclic，每個元素的鄰居都在另一台機器上，網路會成為瓶頸。</p>
+
+<h2 id="l6-graph">圖切分：資料不規則時</h2>
+<p>飛機機翼的有限元素網格、社群網路、稀疏矩陣，都沒有整齊的列和欄，「前 \(n/p\) 個」沒有意義。這時把問題畫成<strong>圖</strong>（graph），它不是圖片，而是一堆點和連線：<strong>頂點</strong>（vertex）是資料或工作，<strong>邊</strong>（edge）是「算這個需要用到那個」。以社群網路為例，每個人是一個頂點，兩人是朋友就連一條邊。<strong>被切開的邊就是要傳的訊息。</strong></p>
+<div class="bxs"><div class="bx"><b>稀疏矩陣的非零位置</b><cells>
+列~1 | n:* n:* n:* _:~ _:~ _:~
+列~2 | n:* n:* n:* _:~ _:~ _:~
+列~3 | n:* n:* n:* x:* _:~ _:~
+列~4 | _:~ _:~ x:* n:* n:* n:*
+列~5 | _:~ _:~ _:~ n:* n:* n:*
+列~6 | _:~ _:~ _:~ n:* n:* n:*
+</cells>第 3 列用到第 4 個未知數，第 4 列用到第 3 個。</div>
+<div class="bx"><b>同一件事畫成圖</b><graph w="300" h="170" r="16">
+1 | 35 35 | 0
+2 | 35 135 | 0
+3 | 105 85 | 0
+4 | 195 85 | 1
+5 | 265 35 | 1
+6 | 265 135 | 1
+1-2
+1-3
+2-3
+3-4 x
+4-5
+4-6
+5-6
+</graph>矩陣黑色的兩格，就是圖中間那條被切斷的邊。</div></div>
+<p class="ctx"><strong>情境。</strong>班上 30 人要分成兩組做專題，希望兩組人數一樣，而且盡量不要拆散朋友。人數一樣是負載平衡，被拆散的朋友對數就是 cut。下面把這兩個願望寫成式子。</p>
+<p>把頂點集合 \(V\) 分成 \(k\) 個互不重疊的部分 \(V_1,\dots,V_k\)，要同時做到兩件事：</p>
+\[ |V_i| \approx \frac{|V|}{k}\ \ (\text{負載平衡}), \qquad \min\ \text{cut} = \big|\{(u,v)\in E : u,v\ \text{在不同部分}\}\big|\ \ (\text{通訊最少}) \]
+<p>\(|V_i|\) 是第 \(i\) 部分的頂點數，<strong>cut</strong> 是被切斷的邊數，都沒有單位。頂點或邊的工作量不同時，改用權重總和。不平衡程度可以用 \(\text{imbalance} = \dfrac{\max_i|V_i|}{|V|/k}\) 表示，1 最好。它直接影響時間：最忙的人多 20%，計算時間就多 20%。</p>
+<p>只看 cut 沒有意義，因為把全部頂點放在同一組，cut 就是 0。只看平衡也不夠，隨機對半分也能平衡。兩個條件一起要求時，找最佳解是 <strong>NP-hard</strong>（目前沒有已知的快速方法，圖一大就算不完），所以實務上用近似方法。</p>
+<figure class="ix" id="ix-cut"><h3>互動圖：自己切切看</h3>
+<div class="btns"><select id="gc-g" aria-label="選擇圖"><option value="six">講義第 12 頁，6 個節點</option><option value="ring">講義第 15 頁，8 個節點</option><option value="bridge">真正的兩個正方形加一座橋</option></select><button type="button" id="gc-f">用 Fiedler vector 切</button><button type="button" id="gc-r">重設</button></div>
+<svg class="fig" id="gc-s" viewBox="0 0 400 190" style="--w:520px" role="group" aria-label="可點選節點的圖"></svg>
+<div class="stat" id="gc-stat"></div><p class="verdict" id="gc-msg" aria-live="polite"></p>
+<figcaption>點節點可以換到另一組，橘色虛線是被切斷的邊。最小 cut 是列舉所有平衡切法得到的。模型假設每個頂點工作量相同、每條邊通訊量相同。</figcaption></figure>
+
+<h2 id="l6-spectral">Spectral partitioning</h2>
+<p class="ctx"><strong>情境。</strong>六個節點可以把所有切法都試一遍，一共只有 10 種平衡切法。但節點變成一百個時，切法的數量是天文數字。<strong>能不能不要一個一個試，直接算出好的切法？</strong></p>
+<p><strong>Spectral partitioning</strong>（譜切分）把切圖變成一個特徵向量問題。如果忘了特徵值是什麼，先看<a href="#pre-eigen">先備知識</a>。</p>
+<h3>Graph Laplacian</h3>
+<p>電腦看不懂圖，只看得懂數字，所以第一步是把「誰連到誰」寫成表格。<strong>鄰接矩陣</strong>（adjacency matrix）\(A\) 記錄誰和誰相連：\(A_{ij}=1\) 表示有邊。<strong>度數矩陣</strong>（degree matrix）\(D\) 是對角矩陣，\(D_{ii}\) 是頂點 \(i\) 有幾條邊。圖的 <strong>Laplacian</strong> 是兩者相減，定義為</p>
+\[ L = D - A \]
+<p>對講義的 6 個節點（編號 1 到 6）：</p>
+\[ A=\begin{bmatrix}0&1&1&0&0&0\\1&0&1&0&0&0\\1&1&0&1&0&0\\0&0&1&0&1&1\\0&0&0&1&0&1\\0&0&0&1&1&0\end{bmatrix},\quad L=\begin{bmatrix}2&-1&-1&0&0&0\\-1&2&-1&0&0&0\\-1&-1&3&-1&0&0\\0&0&-1&3&-1&-1\\0&0&0&-1&2&-1\\0&0&0&-1&-1&2\end{bmatrix} \]
+<p>檢查有沒有寫錯的方法：對角線是度數，每一列加起來一定是 0。</p>
+<h3>為什麼它跟 cut 有關</h3>
+<p class="ctx"><strong>情境。</strong>我們想讓電腦自動找出切斷最少邊的分法，就得先有一條<strong>能算出「切斷幾條邊」的公式</strong>。做法是給第一組的人 −1 分、第二組 +1 分。朋友同組，分數差是 0；朋友被拆散，分數差是 2。把所有朋友的差平方後加起來，就知道拆散了幾對。</p>
+<p>關鍵是這個恆等式。給每個頂點一個數字 \(x_i\)，展開 \(x^TLx\) 會剛好變成每條邊兩端差值的平方和：</p>
+\[ x^TLx = \sum_i d_i x_i^2 - 2\sum_{(i,j)\in E}x_ix_j = \sum_{(i,j)\in E}(x_i-x_j)^2 \]
+<p>因為每條邊 \((i,j)\) 對兩端的度數各貢獻 1，所以 \(\sum_i d_ix_i^2=\sum_{(i,j)\in E}(x_i^2+x_j^2)\)，配上中間項就是完全平方。現在令 \(x_i=-1\) 代表第一組、\(+1\) 代表第二組。同組的邊貢獻 0，被切斷的邊貢獻 \(2^2=4\)：</p>
+\[ \text{cut} = \tfrac14\,x^TLx, \qquad \text{兩組一樣大} \iff \sum_i x_i = 0 \]
+<cells cap="沿著 1、2、3、4、5、6 給值。只有 3 和 4 之間的值不同，所以平方和是 4，cut 是 1。">
+頂點 | n:1 n:2 n:3 n:4 n:5 n:6
+x | 0:-1 0:-1 0:-1 1:+1 1:+1 1:+1
+</cells>
+<p>\(x_i\) 只能是 \(\pm1\) 時，這是困難的組合問題。放寬成任意實數，只保留 \(\sum x_i=0\) 和總長度 \(\sum x_i^2=n\)，問題就變成「讓 \(x^TLx\) 最小」，答案正是<strong>第二小的特徵值</strong> \(\lambda_2\) 對應的特徵向量，叫 <strong>Fiedler vector</strong>。最小的特徵值永遠是 0，對應全部相同的向量，等於把大家放在同一組，沒有用，而且被 \(\sum x_i=0\) 排除了。</p>
+<p>放寬後的最小值是 \(\lambda_2 n\)，真正的 cut 不可能比它更好，所以得到一個下界：</p>
+\[ \text{cut} \ge \frac{n\lambda_2}{4}\qquad(\text{兩組一樣大時}) \]
+<p>\(\lambda_2\) 小，<strong>代表圖中間有細腰，容易切開</strong>；\(\lambda_2=0\) 代表圖本來就分成兩塊。</p>
+<flow cap="整個方法。困難的部分藏在求特徵向量那一步。">
+圖 :: 頂點與邊
+> 寫成矩陣
+L = D − A :: 每列和為 0
+> 解特徵值
+Fiedler vector :: 第二小的特徵值
+> 看正負號
+兩組 :: 負的一組，非負的一組
+</flow>
+<h3>手算講義的例子</h3>
+<p>圖左右對稱，所以可以猜 Fiedler vector 是左右反號：\(x=(a,\,a,\,b,\,-b,\,-a,\,-a)\)。代進 \(Lx=\lambda x\) 的第 1 列和第 3 列：</p>
+\[ \begin{aligned} \text{第 1 列：}\quad & 2a-a-b = \lambda a & \Rightarrow\ b &= (1-\lambda)a \\ \text{第 3 列：}\quad & -a-a+3b+b = \lambda b & \Rightarrow\ (4-\lambda)b &= 2a \end{aligned} \]
+<p>把第一式代入第二式，消去 \(a\)：</p>
+\[ (4-\lambda)(1-\lambda)=2 \ \Rightarrow\ \lambda^2-5\lambda+2=0 \ \Rightarrow\ \lambda=\frac{5\pm\sqrt{17}}{2} = 0.4384,\ 4.5616 \]
+<p>取較小的 \(\lambda_2=0.4384\)，得 \(b=0.5616\,a\)。讓向量長度為 1：\(4a^2+2b^2=1\)，解出 \(|a|=0.465\)、\(|b|=0.261\)。取 \(a<0\) 的版本，就是講義的答案，數值標在下圖。</p>
+<graph w="460" h="185" r="17" cap="把 Fiedler vector 的值寫在頂點上。負的一組是藍色，正的一組是橘色。值的絕對值越小，頂點越靠近切口。">
+1 | 60 50 | 0
+2 | 60 135 | 0
+3 | 160 92 | 0
+4 | 300 92 | 1
+5 | 400 50 | 1
+6 | 400 135 | 1
+1-2
+1-3
+2-3
+3-4 x
+4-5
+4-6
+5-6
+text | 60 22 | −0.465
+text | 60 172 | −0.465
+text | 160 128 | −0.261
+text | 300 128 | +0.261
+text | 400 22 | +0.465
+text | 400 172 | +0.465
+</graph>
+<p>切出 \(\{1,2,3\}\) 和 \(\{4,5,6\}\)，cut 是 1。對照下界：\(6\times0.4384/4=0.66\)，cut 是整數，所以至少 1，這個切法已經最佳。</p>
+<code-block src="l6/spectral.py" title="Python：spectral partitioning" mark="7,8,9"></code-block>
+<out-block note="NumPy 2.5.5。特徵向量整個乘上 −1 仍是特徵向量，所以不同環境的正負號可能相反，分組結果相同。程式的節點編號從 0 開始。">eigenvalues: [0.     0.4384 3.     3.     3.     4.5616]
+Fiedler    : [-0.465 -0.465 -0.261  0.261  0.465  0.465]
+side       : [0 0 0 1 1 1]  cut = 1
+ring       : [0.     0.5858 0.5858 2.     2.     3.4142 3.4142 4.    ]</out-block>
+<h3>限制</h3>
+<p>第一，放寬成實數再取正負號，不保證是最小 cut，也不保證兩組剛好一樣大；要嚴格對半，改用中位數當分界。第二，圖很大時求特徵向量很貴，完整分解是 \(O(n^3)\)，百萬節點不可行，要用只求前幾個特徵向量的迭代法。第三，\(\lambda_2\) 重複時 Fiedler vector 不唯一，上面輸出的最後一行就是這種情況。要切成超過兩份，可以重複對半切，或取多個特徵向量後做分群（clustering）。</p>
+
+<h2 id="l6-geo">Geometric partitioning</h2>
+<p><strong>Geometric partitioning</strong>（幾何切分）只看位置，像在地圖上畫一條線，把城市分成人口相等的東西兩區，不管誰跟誰是朋友。如果頂點有座標，例如網格上的點，最快的方法是直接切空間：找一條線，讓兩邊的點數相同。它只要排序座標，不看邊。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>座標切法：cut = 2</b><graph w="300" h="150" r="15">
+0 | 35 40 | 0
+1 | 110 40 | 0
+2 | 190 40 | 1
+3 | 265 40 | 1
+4 | 35 110 | 0
+5 | 110 110 | 0
+6 | 190 110 | 1
+7 | 265 110 | 1
+0-1
+1-2 x
+2-3
+4-5
+5-6 x
+6-7
+0-4
+</graph>沿 x 的中間切。不看邊，剛好切斷兩條長鏈。</div>
+<div class="bx"><b>看連線切：cut = 1</b><graph w="300" h="150" r="15">
+0 | 35 40 | 0
+1 | 110 40 | 0
+2 | 190 40 | 0
+3 | 265 40 | 0
+4 | 35 110 | 1
+5 | 110 110 | 1
+6 | 190 110 | 1
+7 | 265 110 | 1
+0-1
+1-2
+2-3
+4-5
+5-6
+6-7
+0-4 x
+</graph>上下兩條鏈只靠左邊一條邊相連，切這裡最省。</div></div>
+<figcaption>同一張圖，兩邊都完全平衡。位置相近不代表真的有相依性。</figcaption></figure>
+<p>所以 geometric 適合「靠得近就會互相影響」的問題，例如規則網格或粒子模擬。社群網路沒有座標，根本不能用。</p>
+
+<h2 id="l6-multi">Multilevel partitioning</h2>
+<p>Spectral 品質好但慢，geometric 快但不看連線。<strong>Multilevel</strong>（多層次）的想法是：<strong>大圖難切，就先縮成小圖，切完再放大並修正</strong>。就像先把 30 個人依寢室併成 8 組來分，分完再微調個別的人。縮小叫 <strong>coarsen</strong>，放大叫 <strong>uncoarsen</strong>，微調叫 <strong>refine</strong>。METIS、ParMETIS、Scotch 都用這套方法。講義用 8 個節點示範：</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>1. Coarsen：相鄰的兩兩合併</b><graph w="300" h="150" r="15">
+0 | 35 40 | 0
+1 | 110 40 | 0
+2 | 190 40 | 2
+3 | 265 40 | 2
+4 | 35 110 | 1
+5 | 110 110 | 1
+6 | 190 110 | 3
+7 | 265 110 | 3
+0-1
+1-2
+2-3
+4-5
+5-6
+6-7
+0-4
+3-7
+</graph>同色的兩個節點合成一個 supernode。</div>
+<div class="bx"><b>2. Partition：切最小的圖</b><graph w="300" h="150" r="21">
+A | 75 40 | 0 | A
+B | 225 40 | 0 | B
+C | 75 110 | 1 | C
+D | 225 110 | 1 | D
+A-B
+C-D
+A-C x
+B-D x
+</graph>A、B 一組，C、D 一組，cut = 2。每個 supernode 的權重是 2。</div>
+<div class="bx"><b>3. Uncoarsen 與 refine</b><graph w="300" h="150" r="15">
+0 | 35 40 | 0
+1 | 110 40 | 0
+2 | 190 40 | 0
+3 | 265 40 | 0
+4 | 35 110 | 1
+5 | 110 110 | 1
+6 | 190 110 | 1
+7 | 265 110 | 1
+0-1
+1-2
+2-3
+4-5
+5-6
+6-7
+0-4 x
+3-7 x
+</graph>展開回原圖，再檢查移動邊界上的節點能不能降低 cut。</div></div></figure>
+<p>合併時優先合併連得最緊的頂點，因為合併後它們之間的邊永遠不會被切。supernode 之間的邊保留權重，所以小圖上的 cut 等於大圖上的 cut。真正的大圖會重複合併很多層，每放大一層就修正一次。</p>
+<aside class="fix"><h3>講義寫法與修正</h3>
+<p>第 15 頁說這張圖是「兩個正方形加一座橋」，自然的切法是 \(\{0,1,2,3\}\) 和 \(\{4,5,6,7\}\)。但圖上只有左右兩條直邊，八個節點連成一個<strong>環</strong> 0-1-2-3-7-6-5-4-0，沒有橋。環切成兩段連續的節點，cut 都是 2，所以講義的切法正確，但不是唯一的最佳解，例如 \(\{0,1,4,5\}\) 和 \(\{2,3,6,7\}\) 也是 2。這也解釋了為什麼它的 \(\lambda_2\) 重複、Fiedler vector 不唯一。</p>
+<graph w="430" h="175" r="16" cap="真正的兩個正方形加一座橋。切斷橋，cut 是 1，而且最佳切法只有這一種。">
+0 | 40 40 | 0
+1 | 130 40 | 0
+2 | 40 130 | 0
+3 | 130 130 | 0
+4 | 300 40 | 1
+5 | 390 40 | 1
+6 | 300 130 | 1
+7 | 390 130 | 1
+0-1
+1-3
+2-3
+0-2
+3-4 x
+4-5
+5-7
+6-7
+4-6
+</graph></aside>
+<h3>Refinement：Kernighan–Lin 在算什麼</h3>
+<p class="ctx"><strong>情境。</strong>兩組已經分好，但還有幾對朋友被拆散。如果讓左組的小明和右組的小華對調，人數不變，<strong>被拆散的朋友會少幾對？</strong></p>
+<p><strong>Kernighan–Lin</strong>（KL）交換兩組各一個節點，維持平衡。對每個節點算 \(D_v=\) 連到對面的邊數減去連到自己組的邊數；交換 \(a\) 和 \(b\) 可以減少的 cut 是</p>
+\[ g = D_a + D_b - 2c_{ab} \]
+<p>\(c_{ab}\) 在 \(a\)、\(b\) 直接相連時是 1，否則是 0。要減 2 倍，是因為這條邊在 \(D_a\) 和 \(D_b\) 各被算成一次「交換後不再切斷」，但兩端一起換邊後它仍然被切斷。</p>
+<p><strong>例。</strong>同一個環，故意從不好的切法 \(\{0,1,3,6\}\)、\(\{2,4,5,7\}\) 開始，cut 是 6。節點 6 的鄰居 5 和 7 都在對面，\(D_6=2-0=2\)；節點 2 的鄰居 1 和 3 也都在對面，\(D_2=2\)。兩者不相連，\(g=2+2-0=4\)，cut 降到 2。</p>
+<div class="bxs"><div class="bx"><b>交換前：cut = 6</b><graph w="300" h="150" r="15">
+0 | 35 40 | 0
+1 | 110 40 | 0
+2 | 190 40 | 1
+3 | 265 40 | 0
+4 | 35 110 | 1
+5 | 110 110 | 1
+6 | 190 110 | 0
+7 | 265 110 | 1
+0-1
+1-2 x
+2-3 x
+4-5
+5-6 x
+6-7 x
+0-4 x
+3-7 x
+</graph></div><div class="bx"><b>交換 2 和 6：cut = 2</b><graph w="300" h="150" r="15">
+0 | 35 40 | 0
+1 | 110 40 | 0
+2 | 190 40 | 0
+3 | 265 40 | 0
+4 | 35 110 | 1
+5 | 110 110 | 1
+6 | 190 110 | 1
+7 | 265 110 | 1
+0-1
+1-2
+2-3
+4-5
+5-6
+6-7
+0-4 x
+3-7 x
+</graph></div></div>
+<code-block src="l6/refine.py" title="Python：簡化的 KL 交換"></code-block>
+<out-block note="Python 3.13.18。真正的 KL 允許暫時變差的交換，再回頭挑最好的一步，藉此跳出局部最佳；這裡只接受立刻變好的交換。">start cut = 6
+swap 6 <-> 2, cut = 2
+group 0: [0, 1, 2, 3]  cut = 2</out-block>
+<p><strong>Fiduccia–Mattheyses</strong>（FM）一次只移動一個節點，用允許的不平衡範圍控制大小，並用特殊的資料結構讓每一輪的時間和邊數成正比，所以更適合大圖。</p>
+<h3>三種方法怎麼選</h3>
+<div class="scroll"><table class="stack"><thead><tr><th>方法</th><th>用到的資訊</th><th>速度</th><th>切割品質</th><th>什麼時候選</th></tr></thead><tbody>
+<tr><td>Spectral</td><td>全部連線</td><td>慢，要求特徵向量</td><td>好，看得到整體結構</td><td>圖不大，或想要理論下界</td></tr>
+<tr><td>Geometric</td><td>只有座標</td><td>最快</td><td>不看連線，可能很差</td><td>有座標，而且距離近代表相依</td></tr>
+<tr><td>Multilevel</td><td>連線，逐層縮小</td><td>快，可到百萬節點</td><td>好，靠 refinement 修正</td><td>大型不規則圖的預設選擇</td></tr></tbody></table></div>
+
+<h2 id="l6-dc">Divide and conquer</h2>
+<p>前面的方法都要事先知道資料有多少。<strong>分治法</strong>（divide and conquer）邊切邊做：一直對半切，直到夠小就直接解，再一路合併回來。加總可以這樣做，Lecture 4 的 Fibonacci task 也是。</p>
+<graph w="460" h="330" r="19" cap="上半部是 divide，下半部是 combine。每次切開，自己留一半，另一半交給新的處理器，所以 P0 從頭忙到尾。最底層八個同時工作。">
+a | 230 28 | 0 | P0
+b | 120 88 | 0 | P0
+c | 340 88 | 1 | P4
+d | 65 148 | 0 | P0
+e | 175 148 | 2 | P2
+f | 285 148 | 1 | P4
+g | 395 148 | 3 | P6
+h | 65 218 | 0 | P0
+i | 175 218 | 2 | P2
+j | 285 218 | 1 | P4
+k | 395 218 | 3 | P6
+l | 120 268 | 0 | P0
+m | 340 268 | 1 | P4
+n | 230 308 | 0 | P0
+a-b
+a-c
+b-d
+b-e
+c-f
+c-g
+d-h
+e-i
+f-j
+g-k
+h-l
+i-l
+j-m
+k-m
+l-n
+m-n
+text | 230 188 | 中間省略 P0 到 P7 各自計算的一層
+</graph>
+<p>如果每個樹節點都配一個新的處理器，八份工作要 15 個處理器，而且上層的做完就閒著。重複使用，只要 8 個。</p>
+<p class="ctx"><strong>情境。</strong>8 個人一起加 1024 個數字。每人先加自己的 128 個，再兩兩合併：8 個結果變 4 個，再變 2 個，最後變 1 個，共三輪。<strong>合併要多花多少時間？</strong></p>
+<p>代價也看得出來。用 \(p\) 個處理器加 \(n\) 個數，切開和合併各要 \(\log_2 p\) 層。忽略搬資料的時間，合併的部分是</p>
+\[ T(p) \approx \frac{n}{p}\,t_a + (\log_2 p)\,t_a \]
+<p>\(n=1024\)、\(p=8\) 時是 \(128+3=131\) 個加法時間，\(S=1023/130\approx7.87\)（底層實際是 127 次加法，加 3 次合併）。</p>
+
+<h3>Adaptive quadrature：樹長得不整齊</h3>
+<p>畫一條海岸線，直的地方點兩個點就夠，彎曲的地方要點很密。固定寬度的積分在平緩處浪費，在陡峭處又不夠準。<strong>Adaptive quadrature</strong>（自適應積分）讓每一段自己決定要不要再切。做法是比較「一個大梯形」和「兩個小梯形」的面積，差距夠小就停。</p>
+<figure class="fx"><div class="bxs"><div class="bx"><b>還不夠準，繼續切</b><svg class="fig" viewBox="0 0 240 160" style="--w:260px" role="img" aria-label="大梯形和兩個小梯形相差很多"><path d="M30 130 L30 125 L120 45 L210 20 L210 130Z" class="g0"/><path d="M30 125 L120 45 L210 20Z" class="g1"/><path d="M30 125 Q60 52 120 45 T210 20" fill="none" stroke="var(--ink)" stroke-width="2.5"/><text x="122" y="66" text-anchor="middle">C</text><text x="75" y="118" text-anchor="middle">A</text><text x="165" y="118" text-anchor="middle">B</text><line x1="120" y1="45" x2="120" y2="130" stroke="var(--ink)" stroke-dasharray="4 3"/></svg>橘色的 C 是差距，還很大。</div>
+<div class="bx"><b>夠準了，停止</b><svg class="fig" viewBox="0 0 240 160" style="--w:260px" role="img" aria-label="大梯形和兩個小梯形幾乎相同"><path d="M30 130 L30 70 L120 46 L210 28 L210 130Z" class="g0"/><path d="M30 70 L120 46 L210 28Z" class="g1"/><path d="M30 70 Q120 44 210 28" fill="none" stroke="var(--ink)" stroke-width="2.5"/><text x="75" y="106" text-anchor="middle">A</text><text x="165" y="106" text-anchor="middle">B</text><line x1="120" y1="46" x2="120" y2="130" stroke="var(--ink)" stroke-dasharray="4 3"/></svg>C 幾乎看不見，A + B 約等於大梯形。</div></div></figure>
+<figure class="ix" id="ix-adapt"><h3>互動圖：容忍度決定切多細</h3>
+<div class="ctl"><label for="ad-t">容許誤差 <output id="ad-to"></output></label><input id="ad-t" type="range" min="-6" max="-1" step="1" value="-3"></div>
+<svg class="fig" id="ad-s" viewBox="0 0 460 220" style="--w:620px" role="img" aria-label="根號 x 底下的梯形，越靠近 0 越密"></svg>
+<div class="load" id="ad-load"></div><p class="verdict" id="ad-msg" aria-live="polite"></p>
+<figcaption>示意模型，非實測。假設每個梯形花一樣的時間，並把 [0,1] 平均切成四段給四個處理器。</figcaption></figure>
+<p>\(\sqrt x\) 在 0 附近很陡，所以左邊切得特別細。樹不是完整的二元樹，事先不知道哪一邊工作多，平均分區間就會不平衡。這正是 OpenMP <code>task</code> 適合的情況：切出來就丟進工作池，誰有空誰做。</p>
+<div class="codes"><code-block src="l6/adaptive.c" title="C：用 task 平行化"></code-block>
+<code-block src="l6/adaptive.py" title="Python：序列版，並和固定寬度比較"></code-block></div>
+<out-block note="C：gcc 13.3.0 -fopenmp -Wall -O2，連結時加 -lm。Python 3.13.18。">C       area = 0.66666487, error = 1.8e-06
+Python  adaptive: error=1.8e-06  f calls=457  leaves=228
+        left half has 194 leaves, right half 34
+        fixed   : error=2.1e-05  f calls=457</out-block>
+<p>同樣呼叫 457 次 \(f\)，adaptive 的誤差小了約 12 倍。判斷停止的方法也有盲點：如果函數剛好在三個取樣點上看起來像直線，中間其實有尖峰，它會太早停下。實務上會先強制切幾層。</p>
+
+<h2 id="l6-traps">常見陷阱</h2>
+<p>算題時最容易錯在 Laplacian 的符號：對角線是正的度數，非對角線是 \(-1\)，列和不是 0 就一定寫錯。第二常見的是拿最小的特徵值 0 去切，它的向量每個值都相同，切不出東西。第三是只報 cut 不報平衡。</p>
+<p>概念題則要避免說「cyclic 負載平衡最好，所以最好」。它在元素彼此相關時通訊最多，選擇一定要同時看工作形狀和相依性。另外，cut edges 只是通訊量的近似：同一個頂點有三條邊連到同一個處理器，實際上只要傳一次。</p>
+
+<h2 id="l6-exercises">練習題</h2>
+<details><summary>1. n = 20、p = 3、b = 4。寫出 block-cyclic 下每個處理器的元素，以及均勻工作量時的 speedup。</summary><p>分成五塊：0–3、4–7、8–11、12–15、16–19，輪流給 P0、P1、P2、P0、P1。P0 拿 0–3 和 12–15，P1 拿 4–7 和 16–19，P2 只有 8–11。負載是 8、8、4，\(S=20/8=2.5\)。塊數不是 \(p\) 的倍數時，均勻工作也會不平衡；換成 cyclic 是 7、7、6，\(S=20/7\approx2.86\)。</p></details>
+<details><summary>2. 路徑圖 1—2—3—4。寫出 L，並驗證 x = (−1, −1, 1, 1) 時 xᵀLx/4 等於 cut。</summary><p>度數是 1、2、2、1：</p>\[ L=\begin{bmatrix}1&-1&0&0\\-1&2&-1&0\\0&-1&2&-1\\0&0&-1&1\end{bmatrix},\qquad Lx=\begin{bmatrix}0\\-2\\2\\0\end{bmatrix} \]<p>\(x^TLx = (-1)(0)+(-1)(-2)+(1)(2)+(1)(0)=4\)，除以 4 是 1。被切斷的只有 2—3，cut = 1，相符。</p></details>
+<details><summary>3. 某圖 n = 100、λ₂ = 0.2。有人說找到了 50 : 50、cut = 4 的切法，可信嗎？</summary><p>不可信。下界是 \(n\lambda_2/4=100\times0.2/4=5\)，平衡切法的 cut 至少是 5。</p></details>
+<details><summary>4. 寫一個函式，輸入全域編號 i，回傳 block-cyclic 下的擁有者，以及它在擁有者本地陣列中的位置。</summary><p>擁有者是 \(\lfloor i/b\rfloor \bmod p\)。每輪共 \(bp\) 個元素，前面完整的輪數是 \(\lfloor i/(bp)\rfloor\)，每輪在本地占 \(b\) 格，再加上塊內位置 \(i \bmod b\)。</p>
+<div class="codes"><code-block src="l6/owner.c" title="C"></code-block><code-block src="l6/owner.py" title="Python"></code-block></div>
+<out-block note="C 與 Python 輸出相同。3:P1[1] 表示元素 3 在 P1，本地編號 1。">0:P0[0] 1:P0[1] 2:P1[0] 3:P1[1] 4:P2[0] 5:P2[1] 6:P0[2] 7:P0[3] 8:P1[2] 9:P1[3] 10:P2[2] 11:P2[3]</out-block></details>
+<details><summary>5. 下面三種情況各選一種切法並說明理由：(a) 二維 heat equation，(b) Mandelbrot，每列獨立，(c) 一百萬節點的社群網路。</summary><p>(a) block。每格工作相同，而且要看鄰居，block 的邊界最少；處理器很多、網格很大時切成方塊。(b) cyclic 或 dynamic。列與列無關，不用管通訊，只要平衡負載；工作量事先不知道，dynamic 最穩。(c) multilevel graph partitioning。沒有座標，geometric 不能用；節點太多，直接做 spectral 太貴。</p></details>
+<details><summary>6. 為什麼把所有節點放在同一組不是 spectral partitioning 的答案？從數學上說明。</summary><p>那對應 \(x=(1,1,\dots,1)\)。\(L\) 每列和是 0，所以 \(Lx=0\)，特徵值是 0，cut 確實最小。但它不滿足 \(\sum x_i=0\)，也就是不平衡。\(\lambda_2\) 的特徵向量和它正交，內積為 0 剛好就是 \(\sum x_i=0\)。</p></details>
+<p>資料切好之後，下一個問題是怎麼真的把交界的資料送過去。那就是<a href="#mpi">下一章 MPI</a> 的工作。</p>
+</section>

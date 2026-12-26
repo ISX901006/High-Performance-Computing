@@ -1,0 +1,39 @@
+<section class="view" id="map" data-title="課程地圖">
+<header class="hero">
+  <p class="course">MH6543 考前複習講義</p>
+  <h1>High-Performance Computing and Simulation</h1>
+  <p class="lead">這門課從頭到尾在回答一件事：單一核心不再變快之後，怎麼讓程式繼續變快，而且答案仍然正確。</p>
+</header>
+<nav class="line" aria-label="課程主線"><!--MAP--></nav>
+
+<h2 id="map-thread">主線怎麼走</h2>
+<p>故事從一個物理限制開始。CPU 的時脈大約在 2000 年代中期就停在幾 GHz，再往上推，晶片散不掉那些熱。多出來的電晶體於是拿去做更多核心，速度的來源從「每個核心更快」變成「更多核心一起做」。Lecture 1 先講這個轉折，接著建立一套衡量方法：多用 \(N\) 個核心，到底快了幾倍，最多能快幾倍，瓶頸是運算還是記憶體。</p>
+<p>有了衡量方法，還要有地方跑程式。Lecture 2 處理 Linux、編譯流程、Makefile，以及怎麼把工作送進超級電腦的排程系統。Lecture 3 回到硬體，看多個核心共用記憶體時 cache 之間怎麼保持一致，以及這件事為什麼會讓「看起來沒有共用資料」的程式變慢。Lecture 4 和 5 用 OpenMP 把這些知識變成程式。Lecture 6 再退一步問：資料該怎麼切，每個核心才會一樣忙，而且彼此少講話。資料一旦要跨機器，就要靠網路傳送，這是另一份同樣編號 Lecture 5 的講義：先算一則訊息的時間，再用 MPI 把資料送對、送得快。之後再接到 CUDA。</p>
+
+<h2 id="map-questions">讀每一段程式都問兩個問題</h2>
+<div class="pair">
+  <div><h3>結果對不對？</h3><p>正確性（correctness）。多跑幾次、換 thread 數，答案是否仍然符合序列版本。只要有一種執行順序會出錯，這段程式就是錯的，跑十次都對也不能證明它沒問題。</p></div>
+  <div><h3>跑得快不快？</h3><p>效能（performance）。實測的 speedup 離上限多遠，差距來自序列部分、記憶體頻寬、同步，還是工作分配不均。</p></div>
+</div>
+<p>順序不能反過來。錯的程式跑得再快也沒有意義，所以先確認正確性，再談效能。Lecture 5 的 Q1 到 Q3 正是沿著這兩個問題出題，因此推測考題也會這樣問。</p>
+
+<flow cap="讀程式時的判斷順序。">
+有沒有 race :: 多個 thread 寫同一個變數？
+> 有，就先修
+結果對嗎 :: 和序列版比對
+> 對了，才往下
+時間花在哪 :: 同步、cache line、負載、頻寬
+> 對症下藥
+再量一次 :: 用 speedup 確認
+</flow>
+
+<h2 id="map-examples">兩個貫穿全文的例子</h2>
+<p>同一個例子反覆改寫，比每章換一個例子更容易看出差別。這份講義固定用兩個。</p>
+<div class="pair">
+  <div><h3>計算 \(\pi\)</h3><p>把 \(\int_0^1 \frac{4}{1+x^2}\,dx\) 切成許多小長方形加起來。Lecture 1 用它量 speedup；之後依序經過 false sharing、padding、critical，改成 reduction，最後再搬到 MPI，每一步都解決前一版的一個問題。</p></div>
+  <div><h3>Mandelbrot 集合</h3><p>每個像素可以獨立計算，但所需的迭代次數差很多。它用來說明負載平衡（load balancing）：工作分得平均，不等於時間分得平均。</p></div>
+</div>
+
+<h2 id="map-status">目前的進度</h2>
+<p>目前收錄 Lecture 1 到 6（含兩份 Lecture 5：OpenMP 練習，以及網路與 MPI）、先備知識和速查頁。灰色的站點之後會加入同一個檔案，原有內容不會更動。標示「推測」的考試重點，是從講義的例題與 Lecture 5 的題型推想的，不是老師公布的範圍。</p>
+</section>
