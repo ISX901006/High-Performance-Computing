@@ -172,3 +172,5 @@ details+p{margin-top:18px}
 .terms dl,.gloss{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:10px 32px;margin:0;font-size:15px;line-height:1.65}
 .terms dt,.gloss dt{font-weight:700}.terms dd,.gloss dd{margin:0}.gloss{margin-bottom:20px}
 .ctx{background:var(--tint);border-radius:8px;padding:12px 16px}
+.take{border:2px solid var(--ink);border-radius:8px;padding:4px 20px;margin:18px 0 24px}.take>*{margin:0;padding:14px 0}.take>*+*{border-top:1px solid var(--rule)}
+.take>*>b{display:block;margin-bottom:4px}.take ul{margin:0;padding-left:1.2em}.take li{margin:6px 0}

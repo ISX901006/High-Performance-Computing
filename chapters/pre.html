@@ -175,4 +175,16 @@ Python  sum = 21.0
 1-2
 2-3
 </graph>
+
+<h2 id="pre-takeaway">Takeaway：帶著什麼往下走</h2>
+<div class="take">
+<p><b>這章的角色</b>這一章還沒進入平行計算，先把後面會用到的電腦、數學和 C 語言基礎準備好。</p>
+<div><b>這章記住四件事</b><ul>
+<li><strong>Process 像一間房子，thread 像住在裡面的人。</strong>Thread 共用記憶體，process 之間不共用。</li>
+<li><strong>資料離核心越遠，拿得越慢。</strong>Cache 小而快，主記憶體大而慢，所以要盡量重複使用已經在 cache 裡的資料。</li>
+<li><strong>Latency 是等多久，bandwidth 是一次能送多少。</strong>兩個是不同的瓶頸，解法也不同。</li>
+<li><strong>數值積分算 \(\pi\)</strong>是全書的共同例子：每一格各算各的，最後加總，很適合平行。</li>
+</ul></div>
+<p><b>接到下一章</b>電腦裡已經有很多核心，接著要問：為什麼非用它們不可，用了又能快多少？<a href="#l1">L1</a> 從時脈停滯講起，再教你算出加速的上限。</p>
+</div>
 </section>

@@ -343,4 +343,16 @@ spread  Thread 0 running on CPU 0
 <tr><td>p44</td><td><code>collapse(2)</code> 用在有相依的迴圈</td><td>有 data race，改用 ordered depend</td></tr>
 <tr><td>p46 標題</td><td>\(\partial^2u/\partial^2x\)</td><td>應為 \(\partial^2u/\partial x^2\)</td></tr>
 <tr><td>p52</td><td><code>{0,2,4,6}</code></td><td>這是一個位置；四個位置要分開寫</td></tr></tbody></table></div>
+
+<h2 id="l4-takeaway">Takeaway：帶著什麼往下走</h2>
+<div class="take">
+<p><b>承接前面</b>L3 指出兩個問題：更新會被插隊，cache line 會互相拖累。這一章用 OpenMP 處理它們。</p>
+<div><b>這章記住四件事</b><ul>
+<li><strong>Fork-join：</strong>主 thread 分出一組 thread 一起做，做完再合回一個。</li>
+<li><strong>先確認正確，再求快。</strong>多個 thread 寫同一個變數，就有 race condition。累加優先用 <code>reduction</code>，單一更新用 <code>atomic</code>，多行程式才用 <code>critical</code>。</li>
+<li><strong>變數要分清楚 shared 還是 private。</strong>很多錯誤只是忘了把暫存變數設成 private。</li>
+<li><strong>排程看工作是否平均。</strong>每圈時間相近用 static，差很多就用 <code>schedule(static,1)</code> 或 dynamic。</li>
+</ul></div>
+<p><b>接到下一章</b>每個語法單獨看都不難，難的是在一段程式裡同時判斷對錯與快慢。<a href="#l5">L5</a> 用三道題練習這件事。</p>
+</div>
 </section>

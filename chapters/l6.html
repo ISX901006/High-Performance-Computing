@@ -470,5 +470,16 @@ Python  adaptive: error=1.8e-06  f calls=457  leaves=228
 <out-block note="C 與 Python 輸出相同。3:P1[1] 表示元素 3 在 P1，本地編號 1。">0:P0[0] 1:P0[1] 2:P1[0] 3:P1[1] 4:P2[0] 5:P2[1] 6:P0[2] 7:P0[3] 8:P1[2] 9:P1[3] 10:P2[2] 11:P2[3]</out-block></details>
 <details><summary>5. 下面三種情況各選一種切法並說明理由：(a) 二維 heat equation，(b) Mandelbrot，每列獨立，(c) 一百萬節點的社群網路。</summary><p>(a) block。每格工作相同，而且要看鄰居，block 的邊界最少；處理器很多、網格很大時切成方塊。(b) cyclic 或 dynamic。列與列無關，不用管通訊，只要平衡負載；工作量事先不知道，dynamic 最穩。(c) multilevel graph partitioning。沒有座標，geometric 不能用；節點太多，直接做 spectral 太貴。</p></details>
 <details><summary>6. 為什麼把所有節點放在同一組不是 spectral partitioning 的答案？從數學上說明。</summary><p>那對應 \(x=(1,1,\dots,1)\)。\(L\) 每列和是 0，所以 \(Lx=0\)，特徵值是 0，cut 確實最小。但它不滿足 \(\sum x_i=0\)，也就是不平衡。\(\lambda_2\) 的特徵向量和它正交，內積為 0 剛好就是 \(\sum x_i=0\)。</p></details>
-<p>資料切好之後，下一個問題是怎麼真的把交界的資料送過去。那就是<a href="#mpi">下一章 MPI</a> 的工作。</p>
+
+<h2 id="l6-takeaway">Takeaway：帶著什麼往下走</h2>
+<div class="take">
+<p><b>承接前面</b>L5 的 Q3 說明切法會影響速度。這一章把問題說完整：<strong>每份工作要一樣多，彼此的往來要越少越好。</strong></p>
+<div><b>這章記住四件事</b><ul>
+<li><strong>Block 通訊少，cyclic 負載平均，block-cyclic 介於兩者之間。</strong>選哪個要同時看工作量的分布和資料的相依性。</li>
+<li><strong>切塊的形狀會影響通訊。</strong>網格上要交換的是邊界，所以邊界越短越好。</li>
+<li><strong>不規則的資料先畫成圖再切。</strong>點是工作，邊是往來，目標是兩邊點數平衡、被切斷的邊最少。</li>
+<li><strong>Spectral 用 \(\lambda_2\) 的特徵向量分組</strong>；圖很大時，用 multilevel 先縮小、切好、再還原。</li>
+</ul></div>
+<p><b>接到下一章</b>切好之後，交界的資料還是得送到對方手上。各台機器的記憶體不相通，只能靠網路傳訊息，這就是下一章 <a href="#mpi">MPI</a> 的工作。</p>
+</div>
 </section>

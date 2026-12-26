@@ -469,4 +469,16 @@ C       p=1  n=50000000  pi=3.1415926536  T=0.0726 s  E_weak=1.00
 <tr><td>L1_2 p15–16</td><td>Operational 與 arithmetic intensity 混用</td><td>前者算 cache 與 DRAM 之間，後者算處理器與 cache 之間</td></tr>
 <tr><td>L1_2 p16</td><td>\(Q=24n^2\)，\(n>156\) 即受運算限制</td><td>漏算 mat3 的讀取（補上後為 \(32n^2\)、\(n=208\)），且假設資料都留在 cache</td></tr>
 </tbody></table></div>
+
+<h2 id="l1-takeaway">Takeaway：帶著什麼往下走</h2>
+<div class="take">
+<p><b>承接前面</b>先備知識說明了一台電腦裡有核心、cache 和記憶體。這一章回答為什麼要讓很多核心一起做，以及最多能快多少。</p>
+<div><b>這章記住四件事</b><ul>
+<li><strong>時脈受功耗與散熱限制，變快只能靠平行。</strong></li>
+<li><strong>Speedup \(S=T_1/T_p\)，efficiency \(E=S/p\)。</strong>前者看快幾倍，後者看核心有沒有白白浪費。</li>
+<li><strong>Amdahl：題目固定時，\(S\le 1/\alpha\)。</strong>序列比例 \(\alpha\) 決定天花板。Gustafson 則是題目跟著核心數變大，所以結論樂觀得多。</li>
+<li><strong>Roofline 分辨瓶頸是運算還是記憶體。</strong>卡在記憶體頻寬時，再加核心幫助有限。</li>
+</ul></div>
+<p><b>接到下一章</b>這些公式都要代入實測的時間。要量時間，得先會編譯、重複執行，並向超級電腦申請核心。<a href="#l2">L2</a> 就是準備這些工具。</p>
+</div>
 </section>

@@ -180,4 +180,16 @@ Stack | 函式的區域變數放的地方，每個 thread 各有一個，像個�
 <details><summary>3. 結構 struct { double a; double b; } s[4]，四個 thread 各自更新 s[tid].a。假設陣列對齊 64 bytes，有沒有 false sharing？怎麼改？</summary><p>一個元素 16 bytes，四個元素共 64 bytes，剛好全在同一條 line，有 false sharing。把每個元素補到 64 bytes，也就是再加 48 bytes 的 padding；或讓每個 thread 累加區域變數，最後才寫回一次。後者不浪費記憶體，通常更好。</p></details>
 <details><summary>4. t_hit = 2 ns、t_miss = 80 ns。miss 比例從 5% 降到 1%，AMAT 改善幾倍？</summary>\[ 2 + 0.05\times80 = 6\ \text{ns}, \qquad 2+0.01\times80 = 2.8\ \text{ns}, \qquad \frac{6}{2.8}\approx2.14 \]</details>
 <details><summary>5. 陣列在 socket 0 序列初始化，再由兩個 socket 平行計算。這是正確性問題還是效能問題？怎麼修？</summary><p>效能問題。Socket 1 的存取都是遠端，而且全部擠在 socket 0 的記憶體頻寬。把初始化也寫成 <code>parallel for schedule(static)</code>，和計算用相同的分配，並固定 thread 的位置。</p></details>
+
+<h2 id="l3-takeaway">Takeaway：帶著什麼往下走</h2>
+<div class="take">
+<p><b>承接前面</b>L2 讓程式跑上多個核心。這一章解釋這些核心共用記憶體時，硬體在背後做了什麼，以及為什麼會變慢。</p>
+<div><b>這章記住四件事</b><ul>
+<li><strong>NUMA：記憶體有遠近。</strong>資料放在離使用它的核心近的地方才快，所以初始化也要用相同的方式平行。</li>
+<li><strong>Cache coherence 讓各核心不會一直用過期的副本。</strong>MESI 和 MOESI 用狀態記錄每條 cache line 能不能讀、能不能寫。</li>
+<li><strong>Coherence 不等於同步。</strong>讀、加、寫仍是三步，中間會被別的核心插隊。</li>
+<li><strong>False sharing：變數不同，但在同一條 cache line 上，一樣互相拖累。</strong>答案正確，只是變慢。</li>
+</ul></div>
+<p><b>接到下一章</b>硬體不會替你避免插隊，必須由程式說清楚誰先誰後。<a href="#l4">L4</a> 用 OpenMP 來表達這些規則。</p>
+</div>
 </section>

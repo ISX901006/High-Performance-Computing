@@ -127,4 +127,16 @@ cyclic True</out-block>
 <h3>變化題</h3>
 <details><summary>Q3-A. n = 8、p = 4，每個元素花 1 個單位時間。算出 (a) 與 (b) 的總時間和 speedup。</summary><p>各列的工作量是 1 到 8，總和 36。(a) 每人兩列：3、7、11、15，最大值 15，\(S=36/15=2.4\)。(b) 輪流：\(1+5=6\)、\(2+6=8\)、\(3+7=10\)、\(4+8=12\)，最大值 12，\(S=36/12=3\)。\(n\) 很小時，cyclic 的不平均仍然明顯，公式 \(S\approx p\) 只在 \(n\gg p\) 時成立。</p></details>
 <details><summary>Q3-B. 內層改成 for (j = i; j &lt; n; j++)（上三角）。schedule(static) 會變好嗎？可以用 collapse(2) 嗎？</summary><p>不會變好，只是方向反過來，變成第一個 thread 最慢，speedup 公式相同。至於 <code>collapse(2)</code>，傳統上要求內層範圍不能依賴外層變數（矩形迴圈）；OpenMP 5.0 起允許這類非矩形迴圈，但要看編譯器支援。用 <code>schedule(static,1)</code> 最單純。值得注意的是，guided 在這裡也不理想：第一塊最大，而最重的列剛好在最前面。</p></details>
+
+<h2 id="l5-takeaway">Takeaway：帶著什麼往下走</h2>
+<div class="take">
+<p><b>承接前面</b>L4 介紹了 OpenMP 的工具，這一章用三道題檢查你能不能自己判斷該用哪一個。</p>
+<div><b>這章記住四件事</b><ul>
+<li><strong>Q1 看正確性：</strong><code>sum += ...</code> 沒有保護就會遺失更新，而且每次執行的結果可能不同。</li>
+<li><strong>Q2 看效能：</strong>每個 thread 寫自己的格子，答案正確，但格子相鄰就可能有 false sharing。</li>
+<li><strong>Q3 看負載：</strong>三角形迴圈每列工作量不同，平均分「列數」不等於平均分「工作」。\(p\) 很大時，預設切法的 speedup 只有約 \(p/2\)。</li>
+<li><strong>答題順序：</strong>先問結果對不對，再問有沒有互相拖累，最後問工作平不平均。</li>
+</ul></div>
+<p><b>接到下一章</b>Q3 已經碰到核心問題：工作該怎麼切？<a href="#l6">L6</a> 把它推廣到陣列、網格和不規則的圖，並加上通訊成本一起考慮。</p>
+</div>
 </section>

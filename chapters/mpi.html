@@ -426,5 +426,16 @@ Python  n=10000000  pi ~ 3.141717</out-block>
 <tr><td>p43、p45</td><td><code>tosses / size</code>、<code>N / size</code></td><td>除不盡時漏掉餘數，結果有偏差</td></tr>
 <tr><td>p50–51</td><td><code>senttype</code>；Gather 寫了兩次 <code>recvbuf</code></td><td><code>sendtype</code>；第二個應為 <code>recvcount</code></td></tr>
 <tr><td>p59</td><td><code>rows = N / size</code> 沒有檢查</td><td>\(N\) 除不盡時會漏算最後幾列</td></tr></tbody></table></div>
-<p>MPI 讓程式跨出一台機器。接下來的 CUDA 走另一個方向：在一張 GPU 裡放進上萬個 thread。</p>
+
+<h2 id="mpi-takeaway">Takeaway：帶著什麼往下走</h2>
+<div class="take">
+<p><b>承接前面</b>L6 決定資料怎麼切，這一章處理切完之後怎麼把資料送過去。從這裡開始，記憶體不再共用，要資料就得明確地傳送。</p>
+<div><b>這章記住四件事</b><ul>
+<li><strong>一則訊息的時間是固定的啟動時間，加上資料量除以頻寬。</strong>所以把很多小訊息合併成一則，通常比較快。</li>
+<li><strong>Send 和 Recv 要成對，順序要小心。</strong>大家都先送、都在等對方收，就會 deadlock。小資料測試通過不代表沒事。</li>
+<li><strong>很多人要一起交換時，用集體通訊。</strong>Broadcast 用樹狀傳遞，每輪拿到資料的人數加倍，約 \(\log_2 p\) 輪就能完成。</li>
+<li><strong>OpenMP 用在一台機器內，MPI 用在機器之間。</strong>兩者可以一起用。</li>
+</ul></div>
+<p><b>接到下一章</b>MPI 讓程式跨出一台機器。接下來的 CUDA 走另一個方向：在一張 GPU 裡放進上萬個 thread。那時同樣要問：工作怎麼切、資料怎麼搬、瓶頸在運算還是記憶體。</p>
+</div>
 </section>

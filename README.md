@@ -22,7 +22,7 @@ Interactive study notes for an introductory HPC course (NTU MH6543), covering pe
 
 The course has two lectures numbered 5, so the second one (networks and MPI) follows L6. CUDA and multi-GPU chapters are planned.
 
-The notes also include 14 interactive figures, such as an Amdahl and Gustafson calculator, a roofline plot, a MOESI simulator and an MPI deadlock demo.
+Each chapter ends with a short takeaway that links it to the previous and next chapters. The notes also include 14 interactive figures, such as an Amdahl and Gustafson calculator, a roofline plot, a MOESI simulator and an MPI deadlock demo.
 
 ## Repository layout
 
@@ -80,7 +80,8 @@ The PBS script `proj/job.pbs` has not been tested on a real cluster.
 
 1. Create `chapters/<id>.html` with `<section class="view" id="<id>">` as the outer element. Add `js/<id>.js` if the chapter has interactive figures.
 2. Add an entry to the `chapters` list in `build.mjs`. The navigation and course map update themselves.
-3. Add the new formulas and common mistakes to `chapters/sheet.html`, then rebuild.
+3. End the chapter with a takeaway box, and update the "next chapter" part of the previous one.
+4. Add the new formulas and common mistakes to `chapters/sheet.html`, then rebuild.
 
 The custom tags for code, diagrams and glossary terms are documented in the comments in `build.mjs`.
 
